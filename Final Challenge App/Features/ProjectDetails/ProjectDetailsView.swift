@@ -52,22 +52,15 @@ struct ProjectDetailsView: View {
                 }
             } header: {
                 FormSectionHeader("Setup")
-            } footer: {
-                // R07e
-                if viewModel.showsNameRequired || (!isFormValid && draftSetupName.isEmpty) {
-                    Text("Add a name to save this setup.")
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.accentText)
-                }
             }
             .listRowBackground(DesignTokens.formRowBackground)
 
-            Section(header: FormSectionHeader("Organization · Optional")) {
+            Section(header: FormSectionHeader("Client & Project (Optional)")) {
                 DetailsRow("Client") {
-                    TextField("Client", text: $draftClient, prompt: Text("None"))
+                    ClientField(client: $draftClient, savedClients: viewModel.savedClients)
                 }
                 DetailsRow("Project") {
-                    TextField("Project", text: $draftProject, prompt: Text("None"))
+                    TextField("Project", text: $draftProject, prompt: Text("e.g. Spring catalog"))
                 }
             }
             .listRowBackground(DesignTokens.formRowBackground)
@@ -78,19 +71,12 @@ struct ProjectDetailsView: View {
                     .foregroundStyle(DesignTokens.textPrimary)
             } header: {
                 FormSectionHeader("Notes")
-            } footer: {
-                Text("""
-                    Camera settings live with each camera in Equipment. \
-                    You can add reference photos from the shoot later in References.
-                    """)
-                    .font(.footnote)
-                    .foregroundStyle(DesignTokens.textSecondary)
             }
             .listRowBackground(DesignTokens.formRowBackground)
         }
         .scrollContentBackground(.hidden)
         .background(DesignTokens.pageBackground.ignoresSafeArea())
-        .navigationTitle("Project Details")
+        .navigationTitle("Setup Details")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isPresentedModally)
         .toolbar {
@@ -112,11 +98,11 @@ struct ProjectDetailsView: View {
             }
         }
         .onAppear {
-            // Populate draft state from setup model
             draftSetupName = setup.setupName
             draftClient = setup.client
             draftProject = setup.project
             draftNotes = setup.notes
+            viewModel.loadClients()
         }
         .onChange(of: draftSetupName) { _, newName in
             viewModel.nameChanged(newName)
@@ -124,7 +110,6 @@ struct ProjectDetailsView: View {
         .sensoryFeedback(trigger: saveCount) { _, _ in
             lastOutcome == .saved ? .success : .error
         }
-        // R07f
         .alert("Couldn’t Save Setup", isPresented: $viewModel.isSaveFailedAlertPresented) {
             Button("Cancel", role: .cancel) { }
             Button("Try Again") {
@@ -132,14 +117,13 @@ struct ProjectDetailsView: View {
             }
             .keyboardShortcut(.defaultAction)
         } message: {
-            Text("Something went wrong while saving. Try again. Your details are still here.")
+            Text("Your details are still here. Try again.")
         }
     }
 
     private func save() {
         guard isFormValid else { return }
 
-        // Commit draft changes to actual setup model only when Save is pressed
         setup.setupName = draftSetupName
         setup.client = draftClient
         setup.project = draftProject
@@ -158,7 +142,7 @@ struct ProjectDetailsView: View {
     }
 }
 
-/// "Name ……… value" row: label left, grey editable value right (Sketch R07).
+/// "Name ……… value" row: label left, primary editable value right (Sketch R07).
 private struct DetailsRow<Field: View>: View {
     let title: LocalizedStringKey
     @ViewBuilder let field: () -> Field
@@ -174,7 +158,7 @@ private struct DetailsRow<Field: View>: View {
                 .foregroundStyle(DesignTokens.textPrimary)
             field()
                 .multilineTextAlignment(.trailing)
-                .foregroundStyle(DesignTokens.textSecondary)
+                .foregroundStyle(DesignTokens.textPrimary)
         }
     }
 }

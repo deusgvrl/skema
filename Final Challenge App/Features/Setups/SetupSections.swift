@@ -16,7 +16,7 @@ struct ClientGroup: Identifiable {
 
 /// Builds the setups list headings (A10-94). Pure: same setups in, same sections out.
 enum SetupSections {
-    static let notSavedTitle = "Not saved"
+    static let notSavedTitle = "Not Saved"
     static let noClientTitle = "No Client"
 
     static func recent(from setups: [Setup], calendar: Calendar = .current) -> [SetupSection] {
@@ -55,6 +55,14 @@ enum SetupSections {
     /// The key that decides which setups share a client heading.
     static func clientKey(for client: String) -> String {
         return client.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The clients of the saved setups, A to Z, each once, spelled like its By Client heading.
+    static func clientNames(from setups: [Setup]) -> [String] {
+        Dictionary(grouping: split(setups).saved) { clientKey(for: $0.client) }
+            .filter { !$0.key.isEmpty }
+            .sorted { $0.key < $1.key }
+            .map { heading(for: $0.value) }
     }
 
     // MARK: - Helpers

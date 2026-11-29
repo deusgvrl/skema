@@ -134,6 +134,19 @@ final class ReviewViewModel: Identifiable {
         undoManager?.setActionName("Change Subject Height")
         updateUndoState(undoManager: undoManager)
     }
+
+    func updateSubjectRotation(oldValue: Double, newValue: Double, undoManager: UndoManager?) {
+        guard oldValue != newValue else { return }
+
+        draftSetup.subjectRotationAngle = newValue
+        storageController.save()
+
+        undoManager?.registerUndo(withTarget: self) { target in
+            target.updateSubjectRotation(oldValue: newValue, newValue: oldValue, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Rotate Subject")
+        updateUndoState(undoManager: undoManager)
+    }
 }
 
 // MARK: - View and edit mode (Sketch R04, R04m, R04mx)
@@ -146,12 +159,6 @@ extension ReviewViewModel {
     /// each by label ("L2" before "L10"). SwiftData does not keep relationship order.
     var chipOrder: [Equipment] {
         DisplayOrder.equipment(nodes)
-    }
-
-    /// "Estimated layout · 4 lights" under the Review Setup title.
-    var layoutSubtitle: String {
-        let lights = nodes.filter { $0.category == .light }.count
-        return "Estimated layout · \(lights) \(lights == 1 ? "light" : "lights")"
     }
 
     /// The pencil. Starts a clean undo history, so Discard only rolls back what happens in edit mode.

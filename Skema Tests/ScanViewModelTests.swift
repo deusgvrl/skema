@@ -209,7 +209,10 @@ struct ScanViewModelTests {
     @Test("Each session state shows the right screen", arguments: [
         (ScanSessionState.failed(.cameraDenied), ScanScreen.cameraDenied),
         (.failed(.lidarUnsupported), .lidarUnsupported),
-        (.failed(.sessionFailed("Sensor failed")), .failed("Sensor failed"))
+        // Never iOS's own error text (copy audit, 24 Nov).
+        (.failed(.sessionFailed("Sensor failed")),
+         .failed("Something interrupted the scan. Close it and start again.")),
+        (.failed(.alreadyStarted), .failed("Something interrupted the scan. Close it and start again."))
     ])
     func mapsStates(state: ScanSessionState, expected: ScanScreen) {
         let viewModel = makeViewModel(camera: FakeCameraPermission(status: .authorized))
@@ -246,17 +249,20 @@ struct ScanViewModelTests {
         #expect(arSession.pauseCount == 1)
     }
 
-    @Test("A tracking problem that lasts shows its tip, and recovering hides it")
+    @Test("A problem that lasts (a dark room) shows its tip, and a lit room hides it again")
         func guidanceFromFrames() throws {
             let viewModel = makeViewModel(camera: FakeCameraPermission(status: .authorized))
 
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1, tracking: .limited(.excessiveMotion)))
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1.5, tracking: .limited(.excessiveMotion)))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1, ambientIntensity: 100))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1.5, ambientIntensity: 100))
             let shown = viewModel.guidance
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 2, tracking: .normal))
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 2.5, tracking: .normal))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 2))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 3))
+            let stillShown = viewModel.guidance
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 3.5))
 
-            #expect(shown == .moveSlower)
+            #expect(shown == .moreLight)
+            #expect(stillShown == .moreLight)
             #expect(viewModel.guidance == nil)
         }
 
@@ -264,8 +270,8 @@ struct ScanViewModelTests {
         func finishClearsGuidance() async throws {
             let viewModel = makeViewModel(camera: FakeCameraPermission(status: .authorized))
             await viewModel.start()
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1, tracking: .limited(.excessiveMotion)))
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1.5, tracking: .limited(.excessiveMotion)))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1, ambientIntensity: 100))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1.5, ambientIntensity: 100))
 
             viewModel.finishTapped()
 
@@ -276,8 +282,8 @@ struct ScanViewModelTests {
         func closeClearsGuidance() async throws {
             let viewModel = makeViewModel(camera: FakeCameraPermission(status: .authorized))
             await viewModel.start()
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1, tracking: .limited(.excessiveMotion)))
-            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1.5, tracking: .limited(.excessiveMotion)))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1, ambientIntensity: 100))
+            viewModel.updateGuidance(for: try makeTrackingFrame(timestamp: 1.5, ambientIntensity: 100))
 
             viewModel.closeTapped()
 
@@ -342,14 +348,15 @@ struct ScanViewModelTests {
     }
 }
 
-func makeTrackingFrame(timestamp: TimeInterval, tracking: ScanTracking) throws -> ScanFrame {
+func makeTrackingFrame(timestamp: TimeInterval, tracking: ScanTracking = .normal,
+                       ambientIntensity: Float = 1000) throws -> ScanFrame {
     let frame = try makeScanFrame(timestamp: timestamp)
     return ScanFrame(
         timestamp: timestamp,
         camera: frame.camera,
         depth: makeDepth(width: 8, height: 8, depth: 1),
         tracking: tracking,
-        ambientIntensity: 1000,
+        ambientIntensity: ambientIntensity,
         planes: []
     )
 }

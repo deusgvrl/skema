@@ -18,6 +18,10 @@ struct SubjectFormView: View {
 
     @Binding var selectedDetent: PresentationDetent
 
+    private var hasChanged: Bool {
+        sanitizeDecimalInput(heightText) != sanitizeDecimalInput(initialSubjectHeight)
+    }
+
     init(
         viewModel: ReviewViewModel,
         undoManager: UndoManager?,
@@ -35,21 +39,24 @@ struct SubjectFormView: View {
             Form {
                 Section(
                     header: FormSectionHeader("Position"),
-                    footer: Text(isReadOnly ? "Viewing subject details in read-only mode." : """
-                        Set the distance from the floor to the bottom of your subject \
-                        (e.g., tabletop height, posing stool, or floor).
-                        """)
-                        .font(.footnote)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                    footer: Group {
+                        if !isReadOnly {
+                            Text("""
+                                The height of the subject’s base, like a tabletop or a posing stool. \
+                                Use 0 if it’s on the floor.
+                                """)
+                                .font(.footnote)
+                                .foregroundStyle(DesignTokens.textSecondary)
+                        }
+                    }
                 ) {
                     HStack {
                         Text("Height from floor")
                         Spacer()
-                        TextField("0.0", text: $heightText)
+                        TextField("e.g. 0.0", text: $heightText)
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
-                            .foregroundStyle(DesignTokens.textSecondary)
-                            .frame(width: 80)
+                            .foregroundStyle(DesignTokens.textPrimary)
                             .disabled(isReadOnly)
                         Text("m")
                             .foregroundStyle(DesignTokens.textSecondary)
@@ -83,28 +90,35 @@ struct SubjectFormView: View {
 
         if !isReadOnly {
             ToolbarItem(placement: .confirmationAction) {
-                if selectedDetent == .large || selectedDetent == .medium {
-                    Button("Done", systemImage: "checkmark") {
-                        viewModel.updateSubjectHeight(
-                            oldValue: initialSubjectHeight,
-                            newValue: heightText,
-                            undoManager: undoManager
-                        )
-                        dismiss()
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(DesignTokens.accentPrimary)
-                } else {
-                    Button("Edit Details", systemImage: "pencil") {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            selectedDetent = .large
+                Group {
+                    if selectedDetent == .large || selectedDetent == .medium {
+                        Button("Done", systemImage: "checkmark") {
+                            let normalizedHeight = sanitizeDecimalInput(heightText)
+                            viewModel.updateSubjectHeight(
+                                oldValue: initialSubjectHeight,
+                                newValue: normalizedHeight,
+                                undoManager: undoManager
+                            )
+                            dismiss()
+                        }
+                    } else {
+                        Button("Edit Details", systemImage: "checkmark") {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                selectedDetent = .large
+                            }
                         }
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(DesignTokens.accentPrimary)
                 }
+                .buttonStyle(.glassProminent)
+                .tint(DesignTokens.accentPrimary)
+                .disabled(!hasChanged)
             }
         }
+    }
+
+    /// Replaces commas with standard dots (e.g. "1,3" -> "1.3") for valid Double parsing.
+    private func sanitizeDecimalInput(_ input: String) -> String {
+        input.replacingOccurrences(of: ",", with: ".")
     }
 }
 

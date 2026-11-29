@@ -14,39 +14,58 @@ struct ReviewDiagramContentView: View {
     @Bindable var viewModel: ReviewViewModel
     var undoManager: UndoManager?
     @Binding var selectedNodeId: UUID?
+    var isSubjectSelected: Bool = false
 
     var onNodeTap: (Equipment) -> Void
     var onSubjectTap: () -> Void
     var onEmptyTap: (() -> Void)?
+    var onNodeDragStart: ((Equipment) -> Void)?
 
     private let viewTip = ReviewViewModeTip()
     private let editTip = ReviewEditModeTip()
 
-    var body: some View {
-        VStack(spacing: 0) {
-            ZStack(alignment: .top) {
-                LightingDiagramView(
-                    viewModel: viewModel,
-                    isReadOnly: !viewModel.isEditingDiagram,
-                    undoManager: undoManager,
-                    selectedNodeId: $selectedNodeId,
-                    onNodeTap: onNodeTap,
-                    onSubjectTap: onSubjectTap,
-                    onEmptyTap: onEmptyTap
-                )
+    @State private var scaleMeter: ScaleMeterState?
 
-                if !viewModel.nodes.isEmpty {
-                    Group {
-                        if viewModel.isEditingDiagram {
-                            DiagramTipPill(tip: editTip)
-                        } else {
-                            DiagramTipPill(tip: viewTip)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
+    var body: some View {
+        ZStack(alignment: .top) {
+            LightingDiagramView(
+                viewModel: viewModel,
+                isReadOnly: !viewModel.isEditingDiagram,
+                undoManager: undoManager,
+                selectedNodeId: $selectedNodeId,
+                isSubjectSelected: isSubjectSelected,
+                onNodeTap: onNodeTap,
+                onSubjectTap: onSubjectTap,
+                onEmptyTap: onEmptyTap,
+                onNodeDragStart: onNodeDragStart,
+                onScaleMeterChange: { newValue in
+                    scaleMeter = newValue
                 }
+            )
+            .ignoresSafeArea(edges: viewModel.isEditingDiagram ? .all : .bottom)
+
+            // Overlays respect the safe area, stacked vertically
+            VStack(alignment: .leading, spacing: 4) {
+               Group {
+                   if viewModel.isEditingDiagram {
+                       DiagramTipPill(tip: editTip)
+                   } else {
+                       DiagramTipPill(tip: viewTip)
+                   }
+               }
+
+               if let scaleMeter {
+                   ScaleMeterView(
+                       labelText: scaleMeter.labelText,
+                       barWidth: scaleMeter.barWidth
+                   )
+                   .transition(.opacity)
+                   .allowsHitTesting(false)
+               }
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
         }
         .background(DesignTokens.pageBackground.ignoresSafeArea())
     }
@@ -71,7 +90,8 @@ private struct DiagramTipPill<TipType: Tip>: View {
                         .font(.subheadline)
                         .fontWeight(.medium)
                         .foregroundStyle(DesignTokens.textPrimary)
-                        .lineLimit(2)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     // Close Target
@@ -83,8 +103,10 @@ private struct DiagramTipPill<TipType: Tip>: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(DesignTokens.textSecondary)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 28, height: 28)
                             .background(Circle().fill(Color.white.opacity(0.12)))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Dismiss tip")
@@ -113,13 +135,13 @@ private struct DiagramTipPill<TipType: Tip>: View {
 
 struct ReviewViewModeTip: Tip {
     var title: Text {
-        Text("Tap the pencil to edit your equipment")
+        Text("Tap equipment or the subject to edit it.")
     }
 }
 
 struct ReviewEditModeTip: Tip {
     var title: Text {
-        Text("Tap equipment to move, rotate, or edit details")
+        Text("Drag equipment to move it, or its handle to rotate it. Tap it to edit.")
     }
 }
 

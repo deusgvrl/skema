@@ -8,21 +8,25 @@ struct LightingDiagramView: View {
 
     // Converted to Binding so parent controls selection lifecycle
     @Binding var selectedNodeId: UUID?
+    var isSubjectSelected: Bool = false
 
     var onNodeTap: ((Equipment) -> Void)?
     var onSubjectTap: (() -> Void)?
     var onEmptyTap: (() -> Void)?
 
     @State private var nodesSnapshot: [Equipment] = []
+    @State private var subjectRotationStart: Double = 0
 
-    // Smooth Zoom & Pan States
+    // Smooth Zoom & Scale States
     @State private var zoomScale: CGFloat = 1.0
-    @GestureState private var magnifyBy: CGFloat = 1.0
-    @State private var offset: CGSize = .zero
-    @GestureState private var dragOffset: CGSize = .zero
 
     // Scale Meter Visibility State
-    @State private var showScaleMeter: Bool = false
+    var onNodeDragStart: ((Equipment) -> Void)?
+
+    // Reported to the parent so it can render the scale meter in a safe-area-aware overlay.
+    var onScaleMeterChange: ((ScaleMeterState?) -> Void)?
+
+    // keep a task for hiding:
     @State private var hideScaleMeterTask: Task<Void, Never>?
 
     init(
@@ -31,40 +35,92 @@ struct LightingDiagramView: View {
         isExportedToPdf: Bool = false,
         undoManager: UndoManager? = nil,
         selectedNodeId: Binding<UUID?> = .constant(nil),
+        isSubjectSelected: Bool = false,
         initialZoomScale: CGFloat = 1.0,
         onNodeTap: ((Equipment) -> Void)? = nil,
         onSubjectTap: (() -> Void)? = nil,
-        onEmptyTap: (() -> Void)? = nil
+        onEmptyTap: (() -> Void)? = nil,
+        onNodeDragStart: ((Equipment) -> Void)? = nil,
+        onScaleMeterChange: ((ScaleMeterState?) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.isReadOnly = isReadOnly
         self.isExportedToPdf = isExportedToPdf
         self.undoManager = undoManager
         self._selectedNodeId = selectedNodeId
+        self.isSubjectSelected = isSubjectSelected
         self._zoomScale = State(initialValue: initialZoomScale)
         self.onNodeTap = onNodeTap
         self.onSubjectTap = onSubjectTap
         self.onEmptyTap = onEmptyTap
+        self.onNodeDragStart = onNodeDragStart
+        self.onScaleMeterChange = onScaleMeterChange
     }
 
-    var body: some View {
-        GeometryReader { geo in
-            let subjectCenter = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
-            let currentScale = zoomScale * magnifyBy
-            let gridConfig = GridConfig.config(for: currentScale)
+    private let canvasDimension: CGFloat = 3000
 
-            ZStack {
+    var body: some View {
+        let subjectCenter = CGPoint(x: canvasDimension / 2, y: canvasDimension / 2)
+        let diagramScale = zoomScale
+        let gridConfig = GridConfig.config(for: diagramScale)
+
+        // Dynamic distance threshold evaluated cleanly per gesture frame
+        let minDistanceThreshold: Double = {
+            if isExportedToPdf { return 0.05 }
+            return max(0.15, 0.75 / Double(diagramScale))
+        }()
+
+        let interactiveCenters: [CGPoint] = [subjectCenter] + viewModel.nodes.map {
+            CGPoint(x: subjectCenter.x + $0.position.x, y: subjectCenter.y + $0.position.y)
+        }
+
+        ZoomableScrollView(
+            zoomScale: $zoomScale,
+            minScale: 0.3,
+            maxScale: 8.0,
+            canvasSize: CGSize(width: canvasDimension, height: canvasDimension),
+            isReadOnly: isReadOnly,
+            interactiveCenters: interactiveCenters,
+            onEmptyTap: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    selectedNodeId = nil
+                }
+                onEmptyTap?()
+            },
+            onZoomChanged: { scale in
+                guard !isReadOnly else { return }
+                hideScaleMeterTask?.cancel()
+                let config = GridConfig.config(for: scale)
+                onScaleMeterChange?(
+                    ScaleMeterState(
+                        labelText: config.labelText,
+                        barWidth: config.stepInPoints * scale
+                    )
+                )
+            },
+            onZoomEnded: {
+                guard !isReadOnly else { return }
+                hideScaleMeterTask?.cancel()
+                hideScaleMeterTask = Task {
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    if !Task.isCancelled {
+                        await MainActor.run { onScaleMeterChange?(nil) }
+                    }
+                }
+            },
+            content: {
+                ZStack {
                 // Background Grid (Hides when isReadOnly is true)
                 if !isReadOnly {
                     GridPattern(step: gridConfig.stepInPoints)
-                        .stroke(DesignTokens.diagramGrid, lineWidth: 1 / currentScale)
-                        .frame(width: 6000, height: 6000)
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        .stroke(DesignTokens.diagramGrid, lineWidth: 1 / diagramScale)
+                        .frame(width: canvasDimension, height: canvasDimension)
+                        .position(subjectCenter)
                 }
 
                 // Connecting Lines
                 Path { path in
-                    for node in viewModel.nodes {
+                    for node in viewModel.nodes where node.position != .zero {
                         path.move(to: subjectCenter)
                         let endPoint = CGPoint(
                             x: subjectCenter.x + node.position.x,
@@ -75,7 +131,7 @@ struct LightingDiagramView: View {
                 }
                 .stroke(
                     DesignTokens.diagramGuide,
-                    style: StrokeStyle(lineWidth: 1 / currentScale, dash: [4 / currentScale, 3 / currentScale])
+                    style: StrokeStyle(lineWidth: 1 / diagramScale, dash: [4 / diagramScale, 3 / diagramScale])
                 )
 
                 // Subject Card
@@ -83,18 +139,35 @@ struct LightingDiagramView: View {
                     title: "Subject",
                     icon: "person.fill",
                     position: subjectCenter,
-                    currentScale: currentScale
-                ) {
-                    onSubjectTap?()
-                }
+                    currentScale: diagramScale,
+                    isSelected: isSubjectSelected,
+                    isReadOnly: isReadOnly,
+                    rotationAngle: $viewModel.draftSetup.subjectRotationAngle,
+                    onTap: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        onSubjectTap?()
+                    },
+                    onGestureStart: {
+                        subjectRotationStart = viewModel.draftSetup.subjectRotationAngle
+                    },
+                    onGestureEnd: {
+                        guard !isReadOnly else { return }
+                        let finalAngle = viewModel.draftSetup.subjectRotationAngle
+                        // Reset to the start value so the undo registration captures the real old value
+                        viewModel.draftSetup.subjectRotationAngle = subjectRotationStart
+                        viewModel.updateSubjectRotation(
+                            oldValue: subjectRotationStart,
+                            newValue: finalAngle,
+                            undoManager: undoManager
+                        )
+                    }
+                )
 
                 // Distance Labels
-                let minDistanceThreshold = 1.5 / currentScale
-
                 ForEach(Array(viewModel.nodes.enumerated()), id: \.element.id) { _, node in
                     let distanceValue = Double("\(node.distance)") ?? (hypot(node.position.x, node.position.y) / 100)
 
-                    if isExportedToPdf || distanceValue >= minDistanceThreshold {
+                    if node.position != .zero && distanceValue >= minDistanceThreshold {
                         let deltaX = node.position.x
                         let deltaY = node.position.y
                         let posX = subjectCenter.x + deltaX * 0.5
@@ -111,17 +184,12 @@ struct LightingDiagramView: View {
                         }()
 
                         Text("\(node.distance) m")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                             .foregroundStyle(DesignTokens.textSecondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(DesignTokens.pageBackground.opacity(0.9))
-                            )
                             .fixedSize()
                             .rotationEffect(.degrees(angle))
-                            .scaleEffect(1 / currentScale)
+                            .scaleEffect(1 / diagramScale)
                             .position(x: posX, y: posY)
                             .transition(.opacity)
                     }
@@ -134,7 +202,7 @@ struct LightingDiagramView: View {
                         subjectCenter: subjectCenter,
                         isSelected: selectedNodeId == node.id,
                         isReadOnly: isReadOnly,
-                        zoomScale: currentScale,
+                        zoomScale: diagramScale,
                         onTap: {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 selectedNodeId = node.id
@@ -147,6 +215,7 @@ struct LightingDiagramView: View {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     selectedNodeId = node.id
                                 }
+                                onNodeDragStart?(node)
                                 nodesSnapshot = viewModel.nodes.map { $0.clone() }
                             }
                         },
@@ -158,83 +227,10 @@ struct LightingDiagramView: View {
                     )
                 }
             }
-            .offset(
-                x: offset.width + dragOffset.width,
-                y: offset.height + dragOffset.height
-            )
-            .scaleEffect(currentScale)
+            .frame(width: canvasDimension, height: canvasDimension)
             .background(DesignTokens.pageBackground)
-            .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    selectedNodeId = nil
-                }
-                onEmptyTap?()
-            }
-            .gesture(
-                DragGesture()
-                    .updating($dragOffset) { value, state, _ in
-                        state = CGSize(
-                            width: value.translation.width / currentScale,
-                            height: value.translation.height / currentScale
-                        )
-                    }
-                    .onEnded { value in
-                        offset.width += value.translation.width / currentScale
-                        offset.height += value.translation.height / currentScale
-                    }
-            )
-            .simultaneousGesture(
-                MagnifyGesture()
-                    .updating($magnifyBy) { value, state, _ in
-                        state = value.magnification
-                    }
-                    .onChanged { _ in
-                        guard !isReadOnly else { return }
-                        hideScaleMeterTask?.cancel()
-                        if !showScaleMeter {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showScaleMeter = true
-                            }
-                        }
-                    }
-                    .onEnded { value in
-                        zoomScale *= value.magnification
-                        zoomScale = max(0.3, min(zoomScale, 8.0))
-
-                        guard !isReadOnly else { return }
-                        hideScaleMeterTask?.cancel()
-                        hideScaleMeterTask = Task {
-                            try? await Task.sleep(nanoseconds: 1_200_000_000)
-                            if !Task.isCancelled {
-                                await MainActor.run {
-                                    withAnimation(.easeInOut(duration: 0.4)) {
-                                        showScaleMeter = false
-                                    }
-                                }
-                            }
-                        }
-                    }
-            )
         }
+        )
         .clipped()
-        // Scale Meter Overlay (Only visible when isReadOnly is false)
-        .overlay(alignment: .topLeading) {
-            if !isReadOnly {
-                let activeScale = zoomScale * magnifyBy
-                let activeConfig = GridConfig.config(for: activeScale)
-
-                ScaleMeterView(
-                    labelText: activeConfig.labelText,
-                    barWidth: activeConfig.stepInPoints * activeScale
-                )
-                .padding(16)
-                .opacity(showScaleMeter ? 1.0 : 0.0)
-                .allowsHitTesting(false)
-            }
-        }
     }
-}
-
-#Preview {
-    LightingDiagramView(viewModel: ReviewViewModel(), isReadOnly: false, undoManager: nil)
 }

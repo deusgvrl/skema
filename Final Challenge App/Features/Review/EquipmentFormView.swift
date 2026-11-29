@@ -11,14 +11,19 @@ struct EquipmentFormView: View {
     let undoManager: UndoManager?
     var isReadOnly: Bool = false
 
-    // State management for dirty tracking and confirmation alerts
-    @State private var isDeleteAlert: Bool = false
     @State private var isDiscardAlertPresented: Bool = false
-    @State private var isDirty: Bool = false
-    @State private var isSwitchingNode: Bool = false
 
-    private var editingTitle: String? {
-        viewModel.nodes.first { $0.id == editingNodeId }?.displayName
+    private var editingNode: Equipment? {
+        viewModel.nodes.first { $0.id == editingNodeId }
+    }
+
+    private var editingTitle: String {
+        let name = editingNode?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "Equipment" : name
+    }
+
+    private var editingRole: String {
+        editingNode?.role.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     init(
@@ -52,18 +57,38 @@ struct EquipmentFormView: View {
             .foregroundStyle(DesignTokens.textPrimary)
             .scrollContentBackground(.hidden)
             .background(selectedDetent == .large ? DesignTokens.sheetBackground : Color.clear)
-            .navigationTitle(formViewModel.isEditing ? (editingTitle ?? "Equipment Details") : "Add Equipment")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    if formViewModel.isEditing && selectedDetent == .height(76) {
+                        VStack(spacing: 2) {
+                            Text(editingTitle)
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(DesignTokens.textPrimary)
+                                .lineLimit(1)
+
+                            if !editingRole.isEmpty {
+                                Text(editingRole)
+                                    .font(.subheadline)
+                                    .foregroundStyle(DesignTokens.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    } else {
+                        Text(formViewModel.isEditing ? editingTitle : "Add Equipment")
+                            .font(.headline)
+                            .foregroundStyle(DesignTokens.textPrimary)
+                    }
+                }
+
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isReadOnly ? "Close" : "Cancel", systemImage: "xmark") {
-                        if !isReadOnly && isDirty {
+                        if !isReadOnly && formViewModel.hasChanges {
                             isDiscardAlertPresented = true
                         } else {
                             dismiss()
                         }
                     }
-                    // A popover on the X (like Reminders); tapping outside it keeps editing.
                     .confirmationDialog(
                         formViewModel.isEditing
                             ? "Are you sure you want to discard your changes?"
@@ -71,82 +96,55 @@ struct EquipmentFormView: View {
                         isPresented: $isDiscardAlertPresented,
                         titleVisibility: .visible
                     ) {
-                        Button("Discard Changes", role: .destructive) { dismiss() }
+                        Button("Discard Changes", role: .destructive) {
+                            formViewModel.loadData()
+                            dismiss()
+                        }
                     }
                 }
 
                 if !isReadOnly {
                     ToolbarItem(placement: .confirmationAction) {
-                        if !formViewModel.isEditing || selectedDetent == .large || selectedDetent == .medium {
-                            // Fullscreen / Expanded Mode: Show Checkmark to Save
-                            Button("Done", systemImage: "checkmark") {
-                                formViewModel.saveNode(undoManager: undoManager) {
-                                    dismiss()
+                        Group {
+                            let canShow = !formViewModel.isEditing || selectedDetent == .large
+                                || selectedDetent == .medium || selectedDetent == .height(76)
+                            if canShow {
+                                Button("Done", systemImage: "checkmark") {
+                                    formViewModel.saveNode(undoManager: undoManager) { dismiss() }
                                 }
+                                .disabled(!formViewModel.isFormValid || !formViewModel.hasChanges)
                             }
-                            .buttonStyle(.glassProminent)
-                            .tint(DesignTokens.accentPrimary)
-                            .disabled(!formViewModel.isFormValid)
-                        } else {
-                            // Compact / Medium Mode: Show Pencil to Expand Fullscreen
-                            Button("Edit Details", systemImage: "pencil") {
-                                withAnimation(.easeInOut(duration: 0.25)) {
-                                    selectedDetent = .large
-                                }
-                            }
-                            .buttonStyle(.glassProminent)
-                            .tint(DesignTokens.accentPrimary)
                         }
+                        .buttonStyle(.glassProminent)
+                        .tint(DesignTokens.accentPrimary)
                     }
                 }
             }
         }
-        // Track form edits to update dirty status
-        .onChange(of: formViewModel.category) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.name) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.role) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.distance) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.horizontalAim) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.height) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.tilt) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.colorTemp) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.whiteBalance) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.power) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.accessories) { _, _ in if !isSwitchingNode { isDirty = true } }
-        .onChange(of: formViewModel.notes) { _, _ in if !isSwitchingNode { isDirty = true } }
         .onAppear {
+            formViewModel.loadData()
             if editingNodeId != nil {
                 selectedDetent = .height(76)
             }
         }
         .onChange(of: editingNodeId) { _, newId in
-            isSwitchingNode = true
-            formViewModel.switchToNode(id: newId)
-            isDirty = false
+            formViewModel.switchToNode(id: newId)   // loadData() resets the baseline
             withAnimation(.easeInOut(duration: 0.25)) {
                 selectedDetent = .height(76)
             }
-            DispatchQueue.main.async {
-                isDirty = false
-                isSwitchingNode = false
-            }
         }
+    }
 
-        // Delete confirmation alert
-        .alert("Delete Equipment", isPresented: $isDeleteAlert) {
-            Button("Cancel", role: .cancel) { }
-            Button("Delete", role: .destructive) {
-                formViewModel.deleteNode(undoManager: undoManager) {
-                    dismiss()
-                }
-            }
-        } message: {
-            Text("Are you sure you want to remove this equipment?")
+    private func tiltOptions(current: Int) -> [Int] {
+        var steps = Array(stride(from: 90, through: -90, by: -5))
+        if !steps.contains(current) {
+            steps.append(current)
+            steps.sort(by: >)
         }
+        return steps
     }
 }
 
-// MARK: - Form Sections
 private extension EquipmentFormView {
     @ViewBuilder
     var equipmentSection: some View {
@@ -155,7 +153,7 @@ private extension EquipmentFormView {
         Section(header: FormSectionHeader("Equipment")) {
             Picker("Category", selection: $formViewModel.category) {
                 ForEach(EquipmentCategory.allCases) { cat in
-                    Text(cat.rawValue).tag(cat)
+                    Text(cat.title).tag(cat)
                 }
             }
             .pickerStyle(.menu)
@@ -167,20 +165,20 @@ private extension EquipmentFormView {
                 Spacer()
                 TextField("Required", text: $formViewModel.name)
                     .multilineTextAlignment(.trailing)
-                    .foregroundStyle(DesignTokens.textSecondary)
+                    .foregroundStyle(DesignTokens.textPrimary)
                     .disabled(isReadOnly)
             }
 
             if formViewModel.category != .accessory {
                 HStack {
-                    Text("Role / label")
+                    Text("Role")
                     Spacer()
                     let rolePrompt = formViewModel.category == .light
-                        ? "e.g. Accent light"
+                        ? "e.g. Key light"
                         : "e.g. Second camera"
                     TextField(rolePrompt, text: $formViewModel.role)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .disabled(isReadOnly)
                 }
             }
@@ -192,22 +190,32 @@ private extension EquipmentFormView {
     var categorySpecificSettingsSection: some View {
         @Bindable var formViewModel = formViewModel
 
+        if formViewModel.category == .accessory {
+            Section(header: FormSectionHeader("Icon")) {
+                AccessoryIconPickerView(
+                    selectedType: $formViewModel.accessoryType,
+                    isReadOnly: isReadOnly
+                )
+            }
+            .listRowBackground(DesignTokens.formRowBackground)
+        }
+
         if formViewModel.category == .light {
             Section(header: FormSectionHeader("Light Settings")) {
                 HStack {
                     Text("Power")
                     Spacer()
-                    TextField("1/16", text: $formViewModel.power)
+                    TextField("e.g. 1/16", text: $formViewModel.power)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .disabled(isReadOnly)
                 }
                 HStack {
                     Text("Color temperature")
                     Spacer()
-                    TextField("5600", text: $formViewModel.colorTemp)
+                    TextField("e.g. 5600", text: $formViewModel.colorTemp)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .keyboardType(.numberPad)
                         .disabled(isReadOnly)
                     Text("K")
@@ -220,11 +228,11 @@ private extension EquipmentFormView {
         if formViewModel.category == .camera {
             Section(header: FormSectionHeader("Lens")) {
                 HStack {
-                    Text("Lens")
+                    Text("Focal length")
                     Spacer()
-                    TextField("50", text: $formViewModel.lens)
+                    TextField("e.g. 50", text: $formViewModel.lens)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .disabled(isReadOnly)
                     Text("mm")
                         .foregroundStyle(DesignTokens.textSecondary)
@@ -236,34 +244,34 @@ private extension EquipmentFormView {
                 HStack {
                     Text("ISO")
                     Spacer()
-                    TextField("100", text: $formViewModel.iso)
+                    TextField("e.g. 100", text: $formViewModel.iso)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .keyboardType(.numberPad)
                         .disabled(isReadOnly)
                 }
                 HStack {
                     Text("Aperture")
                     Spacer()
-                    TextField("f/2.8", text: $formViewModel.aperture)
+                    TextField("e.g. f/2.8", text: $formViewModel.aperture)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .disabled(isReadOnly)
                 }
                 HStack {
                     Text("Shutter speed")
                     Spacer()
-                    TextField("1/200", text: $formViewModel.shutterSpeed)
+                    TextField("e.g. 1/200", text: $formViewModel.shutterSpeed)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .disabled(isReadOnly)
                 }
                 HStack {
                     Text("White balance")
                     Spacer()
-                    TextField("5600", text: $formViewModel.whiteBalance)
+                    TextField("e.g. 5600", text: $formViewModel.whiteBalance)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .keyboardType(.numberPad)
                         .disabled(isReadOnly)
                     Text("K")
@@ -279,49 +287,38 @@ private extension EquipmentFormView {
         @Bindable var formViewModel = formViewModel
 
         if formViewModel.category != .accessory {
-            Section(
-                header: FormSectionHeader("Position & Direction"),
-                footer: Text(isReadOnly ? "Viewing equipment details from read-only mode." : """
-                    It's placed next to the subject for now. You can drag it to the right spot \
-                    on the diagram, or change these values anytime later.
-                    """)
-                    .font(.footnote)
-                    .foregroundStyle(DesignTokens.textSecondary)
-            ) {
+            Section {
                 HStack {
                     Text("Height")
                     Spacer()
-                    TextField("0.0", text: $formViewModel.height)
+                    TextField("e.g. 1.8", text: $formViewModel.height)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .keyboardType(.decimalPad)
                         .disabled(isReadOnly)
                     Text("m")
                         .foregroundStyle(DesignTokens.textSecondary)
                 }
-                HStack {
-                    Text("Tilt")
-                    Spacer()
-                    TextField("0", text: $formViewModel.tilt)
-                        .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
-                        .keyboardType(.numberPad)
-                        .disabled(isReadOnly)
-                    Text("°")
-                        .foregroundStyle(DesignTokens.textSecondary)
-                }
 
-                if formViewModel.category == .light {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("Horizontal aim")
+                        Text("Vertical tilt")
                         Spacer()
-                        TextField("0", text: $formViewModel.horizontalAim)
-                            .multilineTextAlignment(.trailing)
+                        Text("\(Int(formViewModel.tilt) ?? 0)°")
                             .foregroundStyle(DesignTokens.textSecondary)
-                            .keyboardType(.numberPad)
-                            .disabled(isReadOnly)
-                        Text("°")
-                            .foregroundStyle(DesignTokens.textSecondary)
+                    }
+
+                    if !isReadOnly {
+                        Picker("Vertical tilt", selection: Binding(
+                            get: { Int(formViewModel.tilt) ?? 0 },
+                            set: { formViewModel.tilt = String($0) }
+                        )) {
+                            ForEach(tiltOptions(current: Int(formViewModel.tilt) ?? 0), id: \.self) { degrees in
+                                Text("\(degrees)°").tag(degrees)
+                            }
+                        }
+                        .pickerStyle(.wheel)
+                        .frame(height: 120)
                     }
                 }
 
@@ -330,14 +327,16 @@ private extension EquipmentFormView {
                         .lineLimit(1)
                         .layoutPriority(1)
                     Spacer()
-                    TextField("0.0", text: $formViewModel.distance)
+                    TextField("e.g. 2.0", text: $formViewModel.distance)
                         .multilineTextAlignment(.trailing)
-                        .foregroundStyle(DesignTokens.textSecondary)
+                        .foregroundStyle(DesignTokens.textPrimary)
                         .keyboardType(.decimalPad)
                         .disabled(isReadOnly)
                     Text("m")
                         .foregroundStyle(DesignTokens.textSecondary)
                 }
+            } header: {
+                FormSectionHeader("Position & Direction")
             }
             .listRowBackground(DesignTokens.formRowBackground)
         }
@@ -350,7 +349,7 @@ private extension EquipmentFormView {
         if formViewModel.category == .accessory {
             Section(header: FormSectionHeader("Notes")) {
                 TextField("Add notes", text: $formViewModel.notes, axis: .vertical)
-                    .foregroundStyle(DesignTokens.textSecondary)
+                    .foregroundStyle(DesignTokens.textPrimary)
                     .lineLimit(4...8)
                     .disabled(isReadOnly)
             }
@@ -358,7 +357,7 @@ private extension EquipmentFormView {
         } else {
             Section(header: FormSectionHeader("Accessories")) {
                 TextField("Add accessories", text: $formViewModel.accessories, axis: .vertical)
-                    .foregroundStyle(DesignTokens.textSecondary)
+                    .foregroundStyle(DesignTokens.textPrimary)
                     .lineLimit(4...8)
                     .disabled(isReadOnly)
             }

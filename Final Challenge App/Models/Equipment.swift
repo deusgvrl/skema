@@ -3,11 +3,18 @@ import SwiftData
 import Foundation
 import CoreGraphics
 
-/// One item in a setup: light, modifier, reflector or camera. Fields are added with A10-7 and A10-11.
+/// One item in a setup: light, modifier, reflector or camera.
 @Model
 final class Equipment {
     @Attribute(.unique) var id: UUID
     var category: EquipmentCategory
+    var accessoryTypeRaw: String?   // stored, nil for old rows
+
+    @Transient
+    var accessoryType: AccessoryType {
+       get { accessoryTypeRaw.flatMap(AccessoryType.init(rawValue:)) ?? .reflector }
+       set { accessoryTypeRaw = newValue.rawValue }
+    }
 
     var label: String
     var name: String
@@ -52,14 +59,31 @@ final class Equipment {
     var setup: Setup?
 
     init(
-        id: UUID = UUID(), category: EquipmentCategory = .light, label: String = "", name: String = "",
-        role: String = "", position: CGPoint = .zero, power: String = "", colorTemp: String = "",
-        lens: String = "", iso: String = "", aperture: String = "", shutterSpeed: String = "",
-        whiteBalance: String = "", height: String = "", tilt: String = "", horizontalAim: String = "",
-        distance: String = "", rotationAngle: Double = 0.0, accessories: String = "", notes: String = ""
+        id: UUID = UUID(),
+        category: EquipmentCategory = .light,
+        accessoryType: AccessoryType = .reflector,
+        label: String = "",
+        name: String = "",
+        role: String = "",
+        position: CGPoint = .zero,
+        power: String = "",
+        colorTemp: String = "",
+        lens: String = "",
+        iso: String = "",
+        aperture: String = "",
+        shutterSpeed: String = "",
+        whiteBalance: String = "",
+        height: String = "",
+        tilt: String = "",
+        horizontalAim: String = "",
+        distance: String = "",
+        rotationAngle: Double = 0.0,
+        accessories: String = "",
+        notes: String = ""
     ) {
         self.id = id
         self.category = category
+        self.accessoryTypeRaw = accessoryType.rawValue
         self.label = label
         self.name = name
         self.role = role
@@ -84,6 +108,16 @@ final class Equipment {
 
 extension Equipment {
     static let pointsPerMeter: Double = 100.0
+
+    /// Resolves image asset name for this equipment instance based on state and selection
+    func imageName(isSelected: Bool) -> String {
+        category.imageName(isSelected: isSelected, accessoryType: accessoryType)
+    }
+
+    /// Resolves PDF icon asset name for this equipment instance
+    var pdfImageName: String {
+        category.pdfImageName(accessoryType: accessoryType)
+    }
 
     /// Updates `distance` string as a clean number (e.g. "2.50") from (positionX, positionY)
     func syncDistanceFromPosition() {
@@ -114,7 +148,14 @@ extension Equipment {
     func syncPositionFromDistance() {
         let normalized = distance.replacingOccurrences(of: ",", with: ".")
         let cleaned = normalized.replacingOccurrences(of: "[^0-9.]", with: "", options: .regularExpression)
-        guard let targetMeters = Double(cleaned), targetMeters > 0 else { return }
+        guard let targetMeters = Double(cleaned), targetMeters >= 0 else { return }
+
+        if targetMeters == 0 {
+            positionX = 0
+            positionY = 0
+            self.distance = "0.00"
+            return
+        }
 
         let targetPoints = targetMeters * Self.pointsPerMeter
         let currentPoints = sqrt(positionX * positionX + positionY * positionY)
@@ -127,12 +168,14 @@ extension Equipment {
             positionX = 0
             positionY = -targetPoints
         }
+        self.distance = String(format: "%.2f", targetMeters)
     }
 
     func clone() -> Equipment {
         Equipment(
             id: self.id,
             category: self.category,
+            accessoryType: self.accessoryType,
             label: self.label,
             name: self.name,
             role: self.role,
@@ -156,6 +199,7 @@ extension Equipment {
 
     func restoreValues(from snapshot: Equipment) {
         self.category = snapshot.category
+        self.accessoryType = snapshot.accessoryType
         self.label = snapshot.label
         self.name = snapshot.name
         self.role = snapshot.role
@@ -187,28 +231,11 @@ extension Equipment {
         // In screen coordinates (+Y is down), adding 90° aligns front pointer with target vector
         var targetAngle = (atan2(deltaY, deltaX) * 180.0 / .pi) + 90.0
 
-            // Normalize angle to [0, 360) range
-            targetAngle = targetAngle.truncatingRemainder(dividingBy: 360.0)
-            if targetAngle < 0 { targetAngle += 360.0 }
+        // Normalize angle to [0, 360) range
+        targetAngle = targetAngle.truncatingRemainder(dividingBy: 360.0)
+        if targetAngle < 0 { targetAngle += 360.0 }
 
-            self.rotationAngle = targetAngle
-            self.syncHorizontalAimFromRotation()
-        }
-}
-
-enum EquipmentCategory: String, Codable, CaseIterable, Identifiable {
-    case camera = "Camera"
-    case light = "Light"
-    case accessory = "Accessories"
-
-    var id: String { self.rawValue }
-}
-
-extension Equipment {
-    /// "L1 Key" (label + role), or the model name when there is no role (Sketch R04 labels and chips).
-    var displayName: String {
-        let role = role.trimmingCharacters(in: .whitespaces)
-        guard !role.isEmpty else { return name }
-        return label.isEmpty ? role : "\(label) \(role)"
+        self.rotationAngle = targetAngle
+        self.syncHorizontalAimFromRotation()
     }
 }

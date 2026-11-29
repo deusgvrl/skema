@@ -1,4 +1,3 @@
-// swiftlint:disable file_length
 import ARKit
 import CoreGraphics
 import MeasureKit
@@ -26,7 +25,7 @@ struct ScanItem: Identifiable {
 /// The scan (LiDAR only, no object detection: the team chose taps after usability testing, 19 Nov 2026).
 /// A guided sequence (Sketch UT Review T01–T10): the photographer points the phone at the floor until ARKit finds it
 /// (A10-112, no tap), then taps the subject, the camera and each light; each tap sets the next thing still missing
-/// (`ScanStep`), and a coaching panel explains each step on the first scan. A tap picks a LiDAR point; its vertical
+/// (`ScanStep`), and one centred instruction says what to do (`instruction`). A tap picks a LiDAR point; its vertical
 /// column (10 cm radius, from 3 cm above the floor to 3 m) is collected on every frame (the A10-41 painted items), and
 /// Finish writes distance, height and plan position onto the draft equipment, ready to edit in the lighting plan.
 /// While scanning, tips say when tracking, light or distance goes badly (A10-69).
@@ -41,61 +40,61 @@ final class ScanViewModel {
     /// The subject's anchor, nil until it is tapped.
     private(set) var subject: SIMD3<Float>?
     private(set) var subjectResult: EquipmentResult?
-    /// A short hint after a tap that did nothing. Cleared by the next tap.
-    private(set) var message: String?
+    /// What the last tap did when it set nothing new, shown for a moment in the centred instruction. Cleared by the
+    /// next tap, by Undo, and after 2 s by the view (`clearFeedback`).
+    private(set) var feedback: ScanFeedback?
+    /// No floor after `floorWaitBeforeTip` seconds; the instruction then says so until the floor is found (A10-112).
+    private(set) var isFloorMissing = false
     /// The newest camera, to lay the tags over the picture. Nil before the first frame.
     private(set) var camera: CameraModel?
     /// The tip shown while scanning ("Move slower", "More light"…), nil when the scan goes well (A10-69).
     private(set) var guidance: ScanGuidance?
-    /// The coaching panel (first scan, or after ?); a hint pill shows instead when it is hidden.
-    private(set) var isTutorialVisible: Bool
-    /// The step whose tap just landed, for the panel's short "done" state. The view clears it.
-    private(set) var completedStep: ScanStep?
-    /// Each item's collected points, as a world box, for its green outline.
+    /// What was just done (the floor found, or an item scanned), for the short "done" line. The view clears it.
+    private(set) var justDone: ScanDone?
+    /// How far around each tapped item, and the subject (`subjectID`), the phone has seen it (phase 3: an item is done
+    /// once seen from two spots 45° apart). `ScanViewModel+Progress.swift` reads it.
+    private(set) var viewSpreads: [UUID: ViewSpread] = [:]
+    /// Each item's collected points, as a world box, for its outline (white while scanned, green when done).
     private(set) var itemBounds: [UUID: WorldBox] = [:]
     /// The subject's collected points, as a world box.
     private(set) var subjectBounds: WorldBox?
 
-    @ObservationIgnored private let makeScan: () -> ScanSession
+    @ObservationIgnored let makeScan: () -> ScanSession
     @ObservationIgnored private let cameraPermission: any CameraPermission
     @ObservationIgnored let storageController: StorageController
-    @ObservationIgnored private var scan: ScanSession?
+    @ObservationIgnored private(set) var scan: ScanSession?
     @ObservationIgnored private var stateTask: Task<Void, Never>?
     @ObservationIgnored private var framesTask: Task<Void, Never>?
     @ObservationIgnored private var isStarting = false
     @ObservationIgnored private var measurements = ScanMeasurements()
-    @ObservationIgnored private let subjectID = UUID()
+    /// Stands for the subject in `measurements` and `viewSpreads`. Internal so tests can read it.
+    @ObservationIgnored let subjectID = UUID()
     @ObservationIgnored private var kindCounts: [ScanTapKind: Int] = [:]
     @ObservationIgnored private var latestFrame: ScanFrame?
     /// The floor ARKit found (`FloorPicker`: its lowest floor plane); nil until it finds one. Step 1 (A10-112).
     private var planeFloorY: Float?
     /// The time of the first frame without a floor, for the "Floor not found yet" tip.
     @ObservationIgnored private var floorSearchStart: Double?
-    @ObservationIgnored private let tutorial: ScanGuideSettings?
+    /// What was done at the last frame (item ids and `subjectID`), to say "… done" once when something turns done.
+    @ObservationIgnored private var doneIDs: Set<UUID> = []
+    /// The time of the frame that found the floor first. The plane search stops 1 s after it (A10-121).
+    @ObservationIgnored private(set) var floorFoundAt: Double?
     /// Every tap that set something, newest last, for Undo.
     private var history: [TapRecord] = []
     @ObservationIgnored private var lastCollect: Double?
     @ObservationIgnored private var guidanceHold = GuidanceHold()
 
-    /// The painted column (the A10-41 debug screen's rule): 10 cm around the tapped axis, from 3 cm above the floor
-    /// up to 3 m above it.
-    static let columnRadius: Float = 0.10
-    static let columnFloorGap: Float = 0.03
-    static let columnHeight: Float = 3.0
     /// Five frames a second are plenty for items that do not move.
     static let collectInterval: Double = 0.2
 
     init(
-        makeScan: @escaping () -> ScanSession = { ScanSession() },
+        makeScan: (() -> ScanSession)? = nil,
         camera: any CameraPermission = SystemCameraPermission(),
-        storageController: StorageController? = nil,
-        tutorial: ScanGuideSettings? = nil
+        storageController: StorageController? = nil
     ) {
-        self.makeScan = makeScan
+        self.makeScan = makeScan ?? { ScanSession() }
         self.cameraPermission = camera
         self.storageController = storageController ?? StorageController.shared
-        self.tutorial = tutorial
-        self.isTutorialVisible = !(tutorial?.isTutorialDone ?? false)
     }
 
     /// The floor's height: ARKit's floor. Nil until it is found.
@@ -105,34 +104,18 @@ final class ScanViewModel {
 
     /// How long (seconds of frames) the scan looks for the floor before the tip shows (A10-112).
     static let floorWaitBeforeTip: Double = 5
-    static let pointAtFloorText = "Point the phone down at the floor first."
-    static let floorNotFoundText = "Floor not found yet. Tilt down and move closer to the floor."
 
     /// Undo is on once a tap set something.
     var canUndo: Bool { !history.isEmpty }
 
-    /// The first thing still missing: floor, subject, camera, light, then Finish.
+    /// The first thing still missing, counting only what is done (phase 3): floor, subject, camera, light, then Finish.
     var currentStep: ScanStep {
-        ScanStep.current(hasFloor: hasFloor, hasSubject: subject != nil,
-                         cameras: items.filter { $0.kind == .camera }.count,
-                         lights: items.filter { $0.kind == .light }.count)
+        ScanStep.current(hasFloor: hasFloor, hasSubject: subjectIsDone, cameras: doneCount(of: .camera),
+                         lights: doneCount(of: .light))
     }
 
-    // MARK: Tutorial
-
-    /// Skip: hides the panel for this and every later scan.
-    func skipTutorial() {
-        isTutorialVisible = false
-        tutorial?.isTutorialDone = true
-    }
-
-    /// ?: shows the panel again, at the current step.
-    func replayTutorial() {
-        isTutorialVisible = true
-    }
-
-    func clearCompletedStep() {
-        completedStep = nil
+    func clearDone() {
+        justDone = nil
     }
 
     /// Step 1 (A10-112): the floor is ARKit's lowest floor plane, found by pointing the phone at it, with no tap. The
@@ -146,31 +129,31 @@ final class ScanViewModel {
         guard hasFloor else {
             let start = floorSearchStart ?? frame.timestamp
             floorSearchStart = start
-            if frame.timestamp - start >= Self.floorWaitBeforeTip { message = Self.floorNotFoundText }
+            if frame.timestamp - start >= Self.floorWaitBeforeTip { isFloorMissing = true }
             return false
         }
         guard !hadFloor else { return false }
-        if message == Self.floorNotFoundText { message = nil }
-        completedStep = .floor
+        isFloorMissing = false
+        floorFoundAt = frame.timestamp
+        justDone = .floor
         return true
     }
 
-    /// After a tap: the next tap sets what is still missing, and reaching Finish counts as doing the tutorial.
+    /// After a tap: the next tap sets what is still missing.
     private func advance() {
         kind = currentStep.tapKind ?? .subject
-        if currentStep == .finish { tutorial?.isTutorialDone = true }
     }
 
     var arSession: ARSession? { scan?.session as? ARSession }
 
-    /// ✕ asks "Cancel This Scan?" first only while scanning; the message screens leave straight away.
+    /// ✕ asks to leave the scan first only while scanning; the message screens leave straight away.
     var asksBeforeLeaving: Bool { screen == .scanning }
 
-    /// Finish Scan: a subject, one camera and one light (`ScanOverlay.canFinish`).
+    /// Finish Scan: a subject, one camera and one light, all done, and nothing still being scanned
+    /// (`ScanOverlay.canFinish`).
     var canFinish: Bool {
-        ScanOverlay.canFinish(hasSubject: subject != nil,
-                              acceptedCameras: items.filter { $0.kind == .camera }.count,
-                              acceptedLights: items.filter { $0.kind == .light }.count)
+        scanning == nil && ScanOverlay.canFinish(hasSubject: subjectIsDone, acceptedCameras: doneCount(of: .camera),
+                                                 acceptedLights: doneCount(of: .light))
     }
 
     // MARK: Taps
@@ -183,42 +166,40 @@ final class ScanViewModel {
 
     /// Same as `tap(atScreen:screenSize:)`, on a given frame. Internal so tests can call it.
     func tap(atScreen point: CGPoint, screenSize: CGSize, in frame: ScanFrame) {
-        message = nil
+        feedback = nil
+        justDone = nil
         camera = frame.camera
         updateFloor(from: frame)
         guard let picture = ScanOverlay.picturePoint(fromScreen: point, camera: frame.camera, screenSize: screenSize)
         else { return }
-        // A tap on an item's tag spot (in a light or camera mode) removes it.
-        if kind == .light || kind == .camera, let hit = item(atScreen: point, screenSize: screenSize) {
-            remove(hit)
-            advance()
+        guard hasFloor else {
+            feedback = .pointAtFloorFirst
             return
         }
-        guard hasFloor else {
-            message = Self.pointAtFloorText
+        // The hard gate (phase 3): while an item is being scanned, a tap sets nothing new. Undo is the way out.
+        if let scanning {
+            feedback = .finishFirst(scanning.name)
             return
         }
         guard let depth = frame.depth,
               let anchor = DepthSampler.nearestPoint(toNormalized: SIMD2(Float(picture.x), Float(picture.y)),
                                                      depth: depth, camera: frame.camera) else {
-            message = "No LiDAR depth there"
+            feedback = .cannotMeasure
+            return
+        }
+        // A tap on something already added is that thing again, not a new one (A10-106 case 12; 27 Nov: every kind).
+        if let name = added(containing: anchor) {
+            feedback = .alreadyAdded(name)
             return
         }
         switch kind {
         case .subject:
             history.append(.subject(previous: subject))
-            measurements.remove(subjectID)
-            subjectBounds = nil
+            forgetSubject()
             subject = anchor
         case .light, .camera:
-            // A10-106 case 12: a light tap inside a light's grown box is that light again, not a new one.
-            if kind == .light, let light = light(containing: anchor) {
-                message = "Already tapped: Light \(light.name.split(separator: " ").last ?? "")"
-                return
-            }
             addItem(kind, anchor: anchor)
         }
-        completedStep = ScanStep(completing: kind)
         advance()
         collect(from: frame)
     }
@@ -226,18 +207,34 @@ final class ScanViewModel {
     private func addItem(_ kind: ScanTapKind, anchor: SIMD3<Float>) {
         let number = (kindCounts[kind] ?? 0) + 1
         kindCounts[kind] = number
-        let name = (kind == .camera ? "Camera" : "Studio Lighting") + " \(number)"
+        // The same name on the tag, in the instruction and on the saved setup (24 Nov): one camera, numbered lights.
+        let name = kind == .camera ? "Camera" : "Light \(number)"
         let equipment = Equipment(category: kind == .camera ? .camera : .light, name: name)
         items.append(ScanItem(id: equipment.id, kind: kind, name: name, anchor: anchor))
         history.append(.item(equipment.id))
         draftSetup.nodes.append(equipment)
-        // A light is measured at the middle of its head; a camera keeps the top-point rule for now.
-        if kind == .light { measurements.setRule(.middle, for: equipment.id) }
+        // A light and a camera are measured at the middle of their head (27 Nov: the camera matches the light).
+        if kind == .light || kind == .camera { measurements.setRule(.middle, for: equipment.id) }
     }
 
-    /// The light whose grown box holds `point`, if any.
-    private func light(containing point: SIMD3<Float>) -> ScanItem? {
-        items.first { $0.kind == .light && measurements.bigBox(for: $0.id)?.contains(point) == true }
+    /// The name of the newest added thing whose box holds `point`: the box drawn around it, or a light's measured box.
+    private func added(containing point: SIMD3<Float>) -> String? {
+        let item = items.last { item in
+            Self.isNear(point, itemBounds[item.id])
+                || (item.kind == .light && Self.isNear(point, measurements.bigBox(for: item.id)))
+        }
+        if let item { return item.name }
+        return Self.isNear(point, subjectBounds) ? "Subject" : nil
+    }
+
+    /// How far outside a box a tap still counts as on it (27 Nov): a tapped point comes from one LiDAR frame, which
+    /// jitters by 1–2 cm, and the box of a flat surface (a tabletop, a lid) is only 2 cm thick.
+    static let addedMargin: Float = 0.05
+
+    /// `point` is in `box` grown by `addedMargin` on every side.
+    private static func isNear(_ point: SIMD3<Float>, _ box: WorldBox?) -> Bool {
+        guard let box else { return false }
+        return WorldBox(min: box.min - addedMargin, max: box.max + addedMargin).contains(point)
     }
 
     private func remove(_ id: UUID) {
@@ -246,18 +243,27 @@ final class ScanViewModel {
         draftSetup.nodes.removeAll { $0.id == id }
         measurements.remove(id)
         itemBounds[id] = nil
+        viewSpreads[id] = nil
+        doneIDs.remove(id)
+    }
+
+    /// The subject's points, box and spread, before a new subject or after Undo.
+    private func forgetSubject() {
+        measurements.remove(subjectID)
+        subjectBounds = nil
+        viewSpreads[subjectID] = nil
+        doneIDs.remove(subjectID)
     }
 
     /// Undo: takes back the newest tap that set something (subject, camera or light), and the next tap sets what is
     /// missing again. The floor is not a tap, so Undo never takes it back.
     func undoTapped() {
         guard let last = history.popLast() else { return }
-        message = nil
-        completedStep = nil
+        feedback = nil
+        justDone = nil
         switch last {
         case .subject(let previous):
-            measurements.remove(subjectID)
-            subjectBounds = nil
+            forgetSubject()
             subject = previous
         case .item(let id):
             // The next item of the kind takes the undone one's number again.
@@ -271,62 +277,77 @@ final class ScanViewModel {
         advance()
     }
 
-    /// How close (in points) a tap must be to an item's tag spot to count as a tap on it.
-    static let removeRadius: CGFloat = 44
-
-    /// The newest item whose tag spot is within `removeRadius` of the tap.
-    private func item(atScreen point: CGPoint, screenSize: CGSize) -> UUID? {
-        items.last { item in
-            guard let spot = tagPosition(of: item.anchor, in: screenSize) else { return false }
-            return hypot(spot.x - point.x, spot.y - point.y) <= Self.removeRadius
-        }?.id
-    }
-
     // MARK: Painting
 
-    /// Takes one frame: collects the column of the subject and of every item and refreshes the live results.
-    /// Internal so tests can call it.
-    func collect(from frame: ScanFrame) {
+    /// Takes one frame: picks out the subject and every item that is in view (A10-121, `DepthGrouping.itemPoints`)
+    /// and refreshes their outlines and the live results. An item out of view keeps everything it has. Internal so
+    /// tests can call it.
+    /// - Returns: the ids (the subject's too) whose LiDAR was sampled in this frame. Empty when the frame has no depth
+    ///   or there is no floor.
+    @discardableResult
+    func collect(from frame: ScanFrame) -> Set<UUID> {
         camera = frame.camera
         // A frame that finds the floor moves the scan on to the subject. A tap's own frame does not (`tap`): the tap
         // keeps the kind it was made with.
         if updateFloor(from: frame) { advance() }
-        guard let depth = frame.depth, let floorY else { return }
-        let heights = (floorY + Self.columnFloorGap)...(floorY + Self.columnHeight)
-        func paint(around anchor: SIMD3<Float>, for id: UUID) {
-            let points = DepthSampler.columnPoints(around: [anchor], radius: Self.columnRadius, betweenY: heights,
-                                                   depth: depth, camera: frame.camera)
-            measurements.add(points: points, to: id, camera: frame.camera)
+        stopPlaneSearchIfDue(at: frame.timestamp)
+        guard let depth = frame.depth, let floorY else { return [] }
+        /// One frame of an item (27 Nov): its dots join its points, or nil when the frame tells nothing about it
+        /// (out of view, or something stands in front of it).
+        /// - Returns: how many dots it had in this frame, for the walk-around (`see`).
+        func sample(_ kind: ItemKind, at anchor: SIMD3<Float>, for id: UUID) -> Int? {
+            // A light was always painted only from a tapped spot in the picture; the others skip a column out of view.
+            if kind != .light, !Self.isInView(anchor, floorY: floorY, camera: frame.camera) { return nil }
+            guard let points = DepthGrouping.itemPoints(kind, anchor: anchor, depth: depth, camera: frame.camera,
+                                                        floorY: floorY) else { return nil }
+            measurements.addFrame(points, to: id, kind: kind, camera: frame.camera)
+            return points.count
         }
-        if let subject {
-            paint(around: subject, for: subjectID)
-            subjectBounds = measurements.bounds(for: subjectID).map { WorldBox(min: $0.min, max: $0.max) }
+        var sampled: Set<UUID> = []
+        if let subject, let count = sample(.subject, at: subject, for: subjectID) {
+            sampled.insert(subjectID)
+            see(subjectID, at: subject, pointCount: count, camera: frame.camera)
+            // The outline follows the newest frames, so it is read after every one (`ScanMeasurements.outline`).
+            subjectBounds = measurements.outline(for: subjectID)
         }
         for item in items {
-            if item.kind == .light {
-                // A10-106: a light is the surface painted from its tap; its outline is its grown box.
-                paintSurface(of: item, depth: depth, camera: frame.camera, floorY: floorY)
-                itemBounds[item.id] = measurements.bigBox(for: item.id)
-            } else {
-                paint(around: item.anchor, for: item.id)
-                itemBounds[item.id] = measurements.bounds(for: item.id).map { WorldBox(min: $0.min, max: $0.max) }
+            guard let count = sample(item.kind == .light ? .light : .camera, at: item.anchor, for: item.id) else {
+                continue
             }
+            sampled.insert(item.id)
+            see(item.id, at: item.anchor, pointCount: count, camera: frame.camera)
+            itemBounds[item.id] = measurements.outline(for: item.id)
         }
         refreshResults()
+        updateDone()
+        return sampled
     }
 
-    /// One frame of a light: the paint bucket from its tapped point, where the point is in this frame's picture.
-    private func paintSurface(of item: ScanItem, depth: DepthFrame, camera: CameraModel, floorY: Float) {
-        guard let pixel = DepthSampler.project(item.anchor, camera: camera) else { return }
-        let points = DepthGrouping.surface(fromNormalized: pixel / camera.imageResolution, depth: depth, camera: camera,
-                                           floorY: floorY)
-        measurements.addSurface(points: points, to: item.id, camera: camera)
+    /// A frame that gave the item enough points counts as a view of it from where the phone is.
+    private func see(_ id: UUID, at anchor: SIMD3<Float>, pointCount: Int, camera: CameraModel) {
+        guard pointCount >= ViewSpread.minFramePoints else { return }
+        let position = camera.cameraToWorld.columns.3
+        viewSpreads[id, default: ViewSpread()].add(from: SIMD3(position.x, position.y, position.z), around: anchor)
+    }
+
+    /// Says "… done" once when the subject or an item turns done, and moves the next tap on to what is still missing.
+    private func updateDone() {
+        let done = doneItemIDs
+        let newlyDone = done.subtracting(doneIDs)
+        doneIDs = done
+        guard !newlyDone.isEmpty else { return }
+        if newlyDone.contains(subjectID) {
+            justDone = .subject
+        } else if let item = items.last(where: { newlyDone.contains($0.id) }) {
+            justDone = .item(item.name)
+        }
+        advance()
     }
 
     /// The live results, and the values written onto the draft equipment as soon as they exist, so what a tag says
     /// is saved really is on the equipment.
     private func refreshResults() {
-        let results = measurements.results(subject: subjectID, floorY: floorY ?? 0)
+        let results = measurements.cachedResults(subject: subjectID, floorY: floorY ?? 0)
         subjectResult = subject == nil ? nil : results[subjectID]
         for index in items.indices {
             items[index].result = results[items[index].id]
@@ -337,6 +358,19 @@ final class ScanViewModel {
 
 // MARK: - Overlay & Tags
 extension ScanViewModel {
+    /// The one centred instruction (like Apple's Measure): what the last tap did, a step just done, a problem, or the
+    /// current step, always with its small line when it has one.
+    var instruction: ScanInstruction {
+        ScanInstruction.current(step: currentStep, done: justDone,
+                                problem: guidance ?? (isFloorMissing ? .floorNotFound : nil), feedback: feedback,
+                                scanning: scanning)
+    }
+
+    /// The view's timer: what a tap did has been shown long enough.
+    func clearFeedback() {
+        feedback = nil
+    }
+
     /// Where a tag for `spot` goes on a screen of `size`; nil when the spot is not on the screen.
     func tagPosition(of spot: SIMD3<Float>, in size: CGSize) -> CGPoint? {
         camera.flatMap { ScanOverlay.screenPoint(of: spot, camera: $0, screenSize: size) }
@@ -364,53 +398,11 @@ extension ScanViewModel {
         return ScanOverlay.screenBox(of: bounds.corners, camera: camera, screenSize: size)
     }
 
-    /// The tag's title (Sketch T09): "Camera", "Light", numbered only when there is more than one of the kind.
-    func shortTitle(for item: ScanItem) -> String {
-        let base = item.kind == .camera ? "Camera" : "Light"
-        let sameKind = items.filter { $0.kind == item.kind }
-        guard sameKind.count > 1, let index = sameKind.firstIndex(where: { $0.id == item.id }) else { return base }
-        return "\(base) \(index + 1)"
-    }
-
-    /// "Studio Lighting 1 · 1.52 m · 1.20 m" once measured; just the name before that.
-    func tagText(for item: ScanItem) -> String {
-        guard let values = Self.values(of: item.result, hasFloor: floorY != nil), let height = values.height else {
-            return "\(item.name) ✓"
-        }
-        return "\(item.name) · \(Self.metres(values.distance)) m · \(Self.metres(height)) m"
-    }
-
-    /// The line under an item's name: whether its values are saved on the equipment, or why not.
-    func statusText(for item: ScanItem) -> String {
-        guard let result = item.result else { return "Measuring…" }
-        switch result.status {
-        case .tooFewPoints: return Self.tooFewPointsText
-        case .outOfRange: return Self.outOfRangeText
-        case .measured:
-            if Self.values(of: result, hasFloor: floorY != nil) != nil { return Self.savedText }
-            return subject == nil ? "Waiting for the subject" : "Subject not measured, see its tag"
-        }
-    }
-
     func isSaved(_ item: ScanItem) -> Bool {
         Self.values(of: item.result, hasFloor: floorY != nil) != nil
     }
 
-    /// The line under the subject's name.
-    var subjectStatusText: String {
-        guard let result = subjectResult else { return "Measuring…" }
-        switch result.status {
-        case .tooFewPoints: return Self.tooFewPointsText
-        case .outOfRange: return Self.outOfRangeText
-        case .measured: return Self.savedText
-        }
-    }
-
     var subjectIsSaved: Bool { subjectResult?.status == .measured }
-
-    static let savedText = "Saved"
-    static let tooFewPointsText = "Not enough LiDAR points, tap again"
-    static let outOfRangeText = "Too far, over 5 m"
 
     /// What is written onto an item's equipment: the one rule for "measured" that the tag and the writing share.
     private static func values(of result: EquipmentResult?, hasFloor: Bool) -> SavedValues? {
@@ -426,6 +418,22 @@ extension ScanViewModel {
     }
 
     // MARK: Finish and the plan
+
+    /// Finish Scan's tap: finishes when it can; before that, sets nothing and says what to finish or add first.
+    /// - Returns: true when the scan finished.
+    @discardableResult
+    func tryFinish() -> Bool {
+        guard canFinish else {
+            if let scanning {
+                feedback = .finishFirst(scanning.name)
+            } else {
+                feedback = currentStep.tapKind.map(ScanFeedback.addFirst) ?? .pointAtFloorFirst
+            }
+            return false
+        }
+        finishTapped()
+        return true
+    }
 
     func finishTapped() {
         insertDraftSetup()
@@ -443,8 +451,28 @@ extension ScanViewModel {
     }
 
     /// Puts the draft setup into storage: at Finish, and for "Add Equipment Manually" on the message screens.
-    func insertDraftSetup() {
+    /// if isManual true, it will add a single camera as a starting equipment
+    func insertDraftSetup(isManual: Bool = false) {
+        /// add single camera as a initial equipment
+        if isManual {
+            addStartingCamera()
+        }
         storageController.addSetup(draftSetup)
+    }
+
+    func addStartingCamera() {
+        let name = "Camera"
+        let equipment = Equipment(
+            category: .camera,
+            name: name,
+            position: CGPoint(x: 0, y: -100)
+        )
+        if equipment.distance.isEmpty {
+            equipment.distance = "1.00"
+        }
+        equipment.syncPositionFromDistance()
+        draftSetup.nodes.append(equipment)
+        draftSetup.alignAndOrientDiagram()
     }
 
     /// Writes the subject's height onto the setup, and each measured item's distance, height and plan position onto
@@ -485,7 +513,7 @@ extension ScanViewModel {
     /// The tip for this frame, shown only once it held for a moment (`GuidanceHold`). Internal so tests can call it.
     func updateGuidance(for frame: ScanFrame) {
         let tip = ScanGuidance.guidance(tracking: frame.tracking, ambientIntensity: frame.ambientIntensity,
-                                        depth: frame.depth)
+                                        depth: frame.depth, current: guidance)
         guidance = guidanceHold.update(tip, at: frame.timestamp)
     }
 }
@@ -568,10 +596,10 @@ extension ScanViewModel {
         }
     }
 
+    /// iOS's own error text is written for developers, so the screen says what to do instead.
     private static func message(for error: ScanSessionError) -> String {
         switch error {
-        case .sessionFailed(let description): description
-        case .alreadyStarted: "The scan was already started."
+        case .sessionFailed, .alreadyStarted: "Something interrupted the scan. Close it and start again."
         case .cameraDenied, .lidarUnsupported: ""
         }
     }

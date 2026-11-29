@@ -98,23 +98,6 @@ struct ReviewEditSessionTests {
         #expect(viewModel.nodes.map(\.name) == ["Profoto D2", "Before edit mode"])
     }
 
-    @Test("Subtitle counts lights only, singular and plural", arguments: [
-        (0, "Estimated layout · 0 lights"),
-        (1, "Estimated layout · 1 light"),
-        (4, "Estimated layout · 4 lights")
-    ])
-    func layoutSubtitle(lights: Int, expected: String) {
-        let setup = Setup(setupName: "Studio A")
-        setup.nodes.append(Equipment(category: .camera, label: "C1", name: "GFX"))
-        for index in 0..<lights {
-            setup.nodes.append(Equipment(category: .light, label: "L\(index + 1)", name: "Light"))
-        }
-        storage.addSetup(setup)
-        let viewModel = ReviewViewModel(setup: setup, storageController: storage)
-
-        #expect(viewModel.layoutSubtitle == expected)
-    }
-
     @Test("Chips follow the team's display order: lights, accessories, cameras, each by label (A10-96)")
     func chipOrder() {
         let setup = Setup(setupName: "Studio A")
@@ -130,16 +113,5 @@ struct ReviewEditSessionTests {
         let viewModel = ReviewViewModel(setup: setup, storageController: storage)
 
         #expect(viewModel.chipOrder.map(\.label) == ["L1", "L2", "L10", "B1", "C1", "C2"])
-    }
-
-    @Test("Display name is label and role, or the name when there is no role", arguments: [
-        ("L1", "Profoto D2", "Key", "L1 Key"),
-        ("C1", "Fujifilm GFX", "", "Fujifilm GFX"),
-        ("", "Bounce", "  ", "Bounce")
-    ])
-    func displayName(label: String, name: String, role: String, expected: String) {
-        let equipment = Equipment(category: .light, label: label, name: name, role: role)
-
-        #expect(equipment.displayName == expected)
     }
 }

@@ -35,18 +35,27 @@ struct ScanGrownBoxTests {
                 ScanSession(session: arSession, frameInterval: 1.0 / 15.0, supportsLiDAR: { true })
             },
             camera: FakeCameraPermission(status: .authorized),
-            storageController: StorageController(inMemory: true),
-            tutorial: nil)
+            storageController: StorageController(inMemory: true))
     }
 
-    private func tap(_ viewModel: ScanViewModel, at point: CGPoint, at time: Double = 0) throws {
-        viewModel.tap(atScreen: point, screenSize: screen, in: try measuringFrame(at: time, metres: 2, planes: planes))
+    /// A tap, then (phase 3) a walk around what it set, unless `walk` is false.
+    private func tap(_ viewModel: ScanViewModel, at point: CGPoint, at time: Double = 0, metres: Float = 2,
+                     walk: Bool = true) throws {
+        let subjectBefore = viewModel.subject
+        let itemsBefore = viewModel.items.count
+        viewModel.tap(atScreen: point, screenSize: screen,
+                      in: try measuringFrame(at: time, metres: metres, planes: planes))
+        if walk {
+            try walkAroundNewest(viewModel, subjectBefore: subjectBefore, itemsBefore: itemsBefore, planes: planes)
+        }
     }
 
-    /// Subject and camera tapped (the floor is found from the frames): the next tap adds a light.
+    /// Subject and camera tapped (the floor is found from the frames): the next tap adds a light. 27 Nov: the
+    /// subject is on its own wall 3 m ahead, since a tap inside its box (all of the 2 m wall) would be the subject
+    /// again.
     private func scanWithCamera() throws -> ScanViewModel {
         let viewModel = makeViewModel()
-        try tap(viewModel, at: middle)
+        try tap(viewModel, at: middle, metres: 3)
         try tap(viewModel, at: cameraSpot)
         return viewModel
     }
@@ -59,22 +68,22 @@ struct ScanGrownBoxTests {
     func firstBoxFromTheTapFrame() throws {
         let viewModel = try scanWithCamera()
 
-        try tap(viewModel, at: lightSpot, at: 5)
+        try tap(viewModel, at: lightSpot, at: 5, walk: false)
 
         let light = try #require(viewModel.items.first { $0.kind == .light })
         // The 10 cm column would be 20 cm wide; the paint takes the whole 3.84 m wide wall.
         #expect(try #require(width(of: viewModel.itemBounds[light.id])) > 1)
     }
 
-    @Test("Case 16: a camera keeps the 10 cm column")
-    func cameraKeepsTheColumn() throws {
+    @Test("Case 16: a camera's box stays within its reach of the tapped spot (0.6 m), even on a flat wall")
+    func cameraStaysWithinItsReach() throws {
         let viewModel = try scanWithCamera()
 
         let camera = try #require(viewModel.items.first { $0.kind == .camera })
-        #expect(try #require(width(of: viewModel.itemBounds[camera.id])) <= 0.2 + 1e-4)
+        #expect(try #require(width(of: viewModel.itemBounds[camera.id])) <= 2 * DepthGrouping.reach(.camera) + 1e-4)
     }
 
-    @Test("Case 12: a light tap inside Light 1's big box makes no new item and says Already tapped: Light 1")
+    @Test("Case 12: a light tap inside Light 1's big box makes no new item and says Light 1 already added")
     func secondTapOnTheSameLight() throws {
         let viewModel = try scanWithCamera()
         try tap(viewModel, at: lightSpot)
@@ -82,19 +91,23 @@ struct ScanGrownBoxTests {
         // 356 points from Light 1's tag, so it is not a tap on the tag; world x = 1.48 m, inside the wall's box.
         try tap(viewModel, at: CGPoint(x: 720, y: 1700))
 
-        #expect(viewModel.items.map(\.name) == ["Camera 1", "Studio Lighting 1"])
+        #expect(viewModel.items.map(\.name) == ["Camera", "Light 1"])
         #expect(viewModel.draftSetup.nodes.count == 2)
-        #expect(viewModel.message == "Already tapped: Light 1")
+        #expect(viewModel.feedback == .alreadyAdded("Light 1"))
+        #expect(viewModel.instruction.main == "Light 1 already added")
     }
 
-    @Test("Case 13: a light tap inside a camera's box makes a new light")
+    // 27 Nov (Richie): case 13 was "a light tap inside a camera's box makes a new light", from when the camera's box
+    // was a 3 m column. The box is now the camera itself, so a tap inside it is the camera again.
+    @Test("Case 13: a light tap inside the camera's box makes no new light and says Camera already added")
     func lightTapInsideACameraBox() throws {
         let viewModel = try scanWithCamera()
 
-        // 120 points from the camera's tag; world (-0.768, -0.24, -2), inside the camera's column.
+        // 120 points from the camera's tag; world (-0.768, -0.24, -2), inside the camera's box.
         try tap(viewModel, at: CGPoint(x: 600, y: 576))
 
-        #expect(viewModel.items.map(\.name) == ["Camera 1", "Studio Lighting 1"])
+        #expect(viewModel.items.map(\.name) == ["Camera"])
+        #expect(viewModel.feedback == .alreadyAdded("Camera"))
     }
 
     @Test("Case 15: after Undo removes Light 1, a tap on the same place makes a new light")
@@ -105,7 +118,7 @@ struct ScanGrownBoxTests {
         viewModel.undoTapped()
         try tap(viewModel, at: lightSpot)
 
-        #expect(viewModel.items.map(\.name) == ["Camera 1", "Studio Lighting 1"])
-        #expect(viewModel.message == nil)
+        #expect(viewModel.items.map(\.name) == ["Camera", "Light 1"])
+        #expect(viewModel.feedback == nil)
     }
 }
