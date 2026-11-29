@@ -302,20 +302,6 @@ struct ScanGuidedFlowTests {
         #expect(viewModel.items.isEmpty && viewModel.draftSetup.nodes.isEmpty && !viewModel.canUndo)
     }
 
-    @Test("An item removed by tapping its tag is skipped by undo")
-    func undoSkipsRemovedItem() throws {
-        let viewModel = makeViewModel()
-        try tap(viewModel, metres: 3)
-        try tap(viewModel, at: leftOfMiddle)
-        let cameraTag = try #require(viewModel.tagPosition(of: viewModel.items[0].anchor, in: screen))
-        try tap(viewModel, at: cameraTag)
-        #expect(viewModel.items.isEmpty)
-
-        viewModel.undoTapped()
-
-        #expect(viewModel.subject == nil && viewModel.currentStep == .subject)
-    }
-
     @Test("Undo clears the done flash and the last hint")
     func undoClearsFlash() throws {
         let viewModel = makeViewModel()

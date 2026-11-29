@@ -91,9 +91,10 @@ struct ScanTapTests {
         try tap(viewModel, .subject, metres: 3)
 
         try tap(viewModel, .light)
-        try tap(viewModel, .camera, at: leftOfMiddle)
-        // A10-106: the second light is on a wall at 3 m, another surface than the first light's wall at 2 m.
-        try tap(viewModel, .light, at: CGPoint(x: 720, y: 1344), metres: 3)
+        // 27 Nov: a tap inside something already added is that thing again, so each thing gets its own wall: the
+        // camera at 2.5 m, the second light at 3.5 m (the subject's is 3 m, the first light's 2 m).
+        try tap(viewModel, .camera, at: leftOfMiddle, metres: 2.5)
+        try tap(viewModel, .light, at: CGPoint(x: 720, y: 1344), metres: 3.5)
 
         #expect(viewModel.items.map(\.name) == ["Light 1", "Camera", "Light 2"])
     }
@@ -110,15 +111,65 @@ struct ScanTapTests {
         #expect(viewModel.feedback == .cannotMeasure)
     }
 
-    @Test("Tapping an item's tag spot again removes it and its equipment")
-    func tapAgainRemoves() throws {
+    @Test("Tapping an added light again adds nothing, deletes nothing and says Light 1 already added")
+    func tapAgainSaysAlreadyAdded() throws {
         let viewModel = makeViewModel()
+        try tap(viewModel, .subject, metres: 3)
         try tap(viewModel, .light)
 
+        // The same spot, the one that was first tapped.
         try tap(viewModel, .light)
+
+        #expect(viewModel.items.map(\.name) == ["Light 1"])
+        #expect(viewModel.draftSetup.nodes.map(\.name) == ["Light 1"])
+        #expect(viewModel.feedback == .alreadyAdded("Light 1"))
+    }
+
+    @Test("A camera tap on the added subject adds nothing and says Subject already added")
+    func tapOnTheSubjectSaysAlreadyAdded() throws {
+        let viewModel = makeViewModel()
+        try tap(viewModel, .subject, metres: 3)
+
+        try tap(viewModel, .camera, metres: 3)
 
         #expect(viewModel.items.isEmpty)
-        #expect(viewModel.draftSetup.nodes.isEmpty)
+        #expect(viewModel.feedback == .alreadyAdded("Subject"))
+    }
+
+    // A wall's box is 2 cm deep (±1 cm around it), like a flat top's on the iPhone, so a wall a little farther away
+    // stands in for the LiDAR jitter of one tap.
+    @Test("A tap 3 cm behind the subject's surface (LiDAR jitter) is still Subject already added")
+    func aJitteredTapOnTheSubjectSaysAlreadyAdded() throws {
+        let viewModel = makeViewModel()
+        try tap(viewModel, .subject, metres: 3)
+
+        try tap(viewModel, .camera, metres: 3.03)
+
+        #expect(viewModel.items.isEmpty)
+        #expect(viewModel.feedback == .alreadyAdded("Subject"))
+    }
+
+    @Test("A tap 10 cm behind the subject's surface is a new camera")
+    func aTapWellBehindTheSubjectAddsACamera() throws {
+        let viewModel = makeViewModel()
+        try tap(viewModel, .subject, metres: 3)
+
+        try tap(viewModel, .camera, metres: 3.1)
+
+        #expect(viewModel.items.map(\.name) == ["Camera"])
+        #expect(viewModel.feedback == nil)
+    }
+
+    @Test("A light tap on the added camera adds nothing and says Camera already added")
+    func tapOnTheCameraSaysAlreadyAdded() throws {
+        let viewModel = makeViewModel()
+        try tap(viewModel, .subject, metres: 3)
+        try tap(viewModel, .camera)
+
+        try tap(viewModel, .light)
+
+        #expect(viewModel.items.map(\.name) == ["Camera"])
+        #expect(viewModel.feedback == .alreadyAdded("Camera"))
     }
 
     @Test("A tap far from every item adds a new item instead of removing one")
@@ -127,8 +178,9 @@ struct ScanTapTests {
         try tap(viewModel, .subject, metres: 3)
         try tap(viewModel, .light)
 
-        // A10-106: on the same flat wall the second tap would be "Already tapped"; a wall at 3 m is another surface.
-        try tap(viewModel, .light, at: leftOfMiddle, metres: 3)
+        // A10-106: on the same flat wall the second tap would be "Light 1 already added"; a wall at 3.5 m is another
+        // surface (27 Nov: not the subject's at 3 m, which would be "Subject already added").
+        try tap(viewModel, .light, at: leftOfMiddle, metres: 3.5)
 
         #expect(viewModel.items.count == 2)
     }
@@ -159,7 +211,8 @@ struct ScanTapTests {
         try tap(viewModel, .light, metres: 2)
         #expect(!viewModel.canFinish)
 
-        try tap(viewModel, .camera, at: leftOfMiddle, metres: 2)
+        // 27 Nov: its own wall, since the light's box covers the 2 m wall.
+        try tap(viewModel, .camera, at: leftOfMiddle, metres: 2.5)
         #expect(viewModel.canFinish)
     }
 
@@ -346,7 +399,8 @@ extension ScanTapTests {
         #expect(viewModel.feedback == .addFirst(.camera))
         #expect(viewModel.instruction.main == "Add the camera first")
 
-        try tap(viewModel, .camera, at: leftOfMiddle, metres: 2)
+        // 27 Nov: its own wall, since the light's box covers the 2 m wall.
+        try tap(viewModel, .camera, at: leftOfMiddle, metres: 2.5)
         #expect(viewModel.tryFinish())
     }
 }

@@ -39,19 +39,23 @@ struct ScanGrownBoxTests {
     }
 
     /// A tap, then (phase 3) a walk around what it set, unless `walk` is false.
-    private func tap(_ viewModel: ScanViewModel, at point: CGPoint, at time: Double = 0, walk: Bool = true) throws {
+    private func tap(_ viewModel: ScanViewModel, at point: CGPoint, at time: Double = 0, metres: Float = 2,
+                     walk: Bool = true) throws {
         let subjectBefore = viewModel.subject
         let itemsBefore = viewModel.items.count
-        viewModel.tap(atScreen: point, screenSize: screen, in: try measuringFrame(at: time, metres: 2, planes: planes))
+        viewModel.tap(atScreen: point, screenSize: screen,
+                      in: try measuringFrame(at: time, metres: metres, planes: planes))
         if walk {
             try walkAroundNewest(viewModel, subjectBefore: subjectBefore, itemsBefore: itemsBefore, planes: planes)
         }
     }
 
-    /// Subject and camera tapped (the floor is found from the frames): the next tap adds a light.
+    /// Subject and camera tapped (the floor is found from the frames): the next tap adds a light. 27 Nov: the
+    /// subject is on its own wall 3 m ahead, since a tap inside its box (all of the 2 m wall) would be the subject
+    /// again.
     private func scanWithCamera() throws -> ScanViewModel {
         let viewModel = makeViewModel()
-        try tap(viewModel, at: middle)
+        try tap(viewModel, at: middle, metres: 3)
         try tap(viewModel, at: cameraSpot)
         return viewModel
     }
@@ -89,18 +93,21 @@ struct ScanGrownBoxTests {
 
         #expect(viewModel.items.map(\.name) == ["Camera", "Light 1"])
         #expect(viewModel.draftSetup.nodes.count == 2)
-        #expect(viewModel.feedback == .alreadyAdded(light: 1))
+        #expect(viewModel.feedback == .alreadyAdded("Light 1"))
         #expect(viewModel.instruction.main == "Light 1 already added")
     }
 
-    @Test("Case 13: a light tap inside a camera's box makes a new light")
+    // 27 Nov (Richie): case 13 was "a light tap inside a camera's box makes a new light", from when the camera's box
+    // was a 3 m column. The box is now the camera itself, so a tap inside it is the camera again.
+    @Test("Case 13: a light tap inside the camera's box makes no new light and says Camera already added")
     func lightTapInsideACameraBox() throws {
         let viewModel = try scanWithCamera()
 
-        // 120 points from the camera's tag; world (-0.768, -0.24, -2), inside the camera's column.
+        // 120 points from the camera's tag; world (-0.768, -0.24, -2), inside the camera's box.
         try tap(viewModel, at: CGPoint(x: 600, y: 576))
 
-        #expect(viewModel.items.map(\.name) == ["Camera", "Light 1"])
+        #expect(viewModel.items.map(\.name) == ["Camera"])
+        #expect(viewModel.feedback == .alreadyAdded("Camera"))
     }
 
     @Test("Case 15: after Undo removes Light 1, a tap on the same place makes a new light")

@@ -54,17 +54,19 @@ struct ScanOffScreenTests {
     }
 
     /// A tap, then (phase 3: one item at a time) a walk around what it set, so the next tap is not held back.
-    private func tap(_ viewModel: ScanViewModel, at point: CGPoint, at time: Double = 0) throws {
+    private func tap(_ viewModel: ScanViewModel, at point: CGPoint, at time: Double = 0, metres: Float = 2) throws {
         let subjectBefore = viewModel.subject
         let itemsBefore = viewModel.items.count
-        viewModel.tap(atScreen: point, screenSize: screen, in: try measuringFrame(at: time, metres: 2, planes: planes))
+        viewModel.tap(atScreen: point, screenSize: screen,
+                      in: try measuringFrame(at: time, metres: metres, planes: planes))
         try walkAroundNewest(viewModel, subjectBefore: subjectBefore, itemsBefore: itemsBefore, planes: planes)
     }
 
-    /// Subject and camera tapped (the floor is found from the frames).
+    /// Subject and camera tapped (the floor is found from the frames). 27 Nov: the subject is on its own wall 3 m
+    /// ahead, since a tap inside its box (all of the 2 m wall) would be the subject again.
     private func scanWithCamera() throws -> ScanViewModel {
         let viewModel = makeViewModel()
-        try tap(viewModel, at: middle)
+        try tap(viewModel, at: middle, metres: 3)
         try tap(viewModel, at: cameraSpot)
         return viewModel
     }
@@ -107,8 +109,10 @@ struct ScanOffScreenTests {
         let camera = try item(.camera, in: viewModel)
 
         let sampled = viewModel.collect(from: try measuringFrame(at: 2, metres: 2, planes: planes))
+        // The subject's wall is 3 m ahead (`scanWithCamera`): a frame of the 2 m wall hides it, so it gets its own.
+        let subjectSampled = viewModel.collect(from: try measuringFrame(at: 2.2, metres: 3, planes: planes))
 
-        #expect(sampled.contains(viewModel.subjectID))
+        #expect(subjectSampled.contains(viewModel.subjectID))
         #expect(sampled.contains(camera.id))
     }
 
@@ -168,6 +172,26 @@ struct ScanOffScreenTests {
 
         let outline = try #require(viewModel.itemBounds[light.id])
         #expect(outline.min.x > -1)
+    }
+
+    @Test("Re-tap: a part of Light 1 that left its outline (older frames) is still Light 1 by its measured box")
+    func aLightPartOutsideItsOutlineIsStillAdded() throws {
+        // Light 1 is tapped at x = 0.77 m and painted over the wall to about x = 2.3 m. Frames from 1 m to the left
+        // see the wall only up to x = 0.92 m, so after 30 of them its outline (the newest frames) ends there. Its
+        // measured box keeps all its points.
+        let viewModel = try scanWithCameraAndLight()
+        let light = try item(.light, in: viewModel)
+        for frame in 0..<EquipmentPoints.recentWindow {
+            viewModel.collect(from: try measuringFrame(at: 2 + Double(frame) * 0.2, metres: 2, planes: planes,
+                                                       cameraX: -1))
+        }
+        try #require(try #require(viewModel.itemBounds[light.id]).max.x < 1.5)
+
+        // World (1.5, 0, -2): outside the outline, inside the measured box, and in no other box.
+        try tap(viewModel, at: CGPoint(x: 720, y: 1710), at: 8)
+
+        #expect(viewModel.items.map(\.name) == ["Camera", "Light 1"])
+        #expect(viewModel.feedback == .alreadyAdded("Light 1"))
     }
 
     @Test("O5: an item back in view collects again")
