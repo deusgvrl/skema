@@ -78,8 +78,9 @@ struct ScanInstructionTests {
     @Test("What a tap did has its lines", arguments: [
         (ScanFeedback.pointAtFloorFirst, ["Point at the floor first"]),
         (.cannotMeasure, ["Can’t measure that spot", "Tap a spot nearer to you"]),
-        (.alreadyAdded(light: 1), ["Light 1 already added"]),
-        (.alreadyAdded(light: 3), ["Light 3 already added"]),
+        (.alreadyAdded("Light 3"), ["Light 3 already added"]),
+        (.alreadyAdded("Camera"), ["Camera already added"]),
+        (.alreadyAdded("Subject"), ["Subject already added"]),
         (.finishFirst("Light 1"), ["Finish Light 1 first", "Walk around it until its tag turns green"]),
         (.finishFirst("the subject"), ["Finish the subject first", "Walk around it until its tag turns green"]),
         (.addFirst(.subject), ["Add the subject first"]),
@@ -113,7 +114,7 @@ struct ScanInstructionTests {
 
     @Test("Each tap message has its icon; steps and done lines have none", arguments: [
         (ScanFeedback.pointAtFloorFirst, "arrow.down.to.line"), (.cannotMeasure, "exclamationmark.triangle.fill"),
-        (.alreadyAdded(light: 2), "checkmark.circle.fill"), (.finishFirst("Light 1"), "figure.walk"),
+        (.alreadyAdded("Light 2"), "checkmark.circle.fill"), (.finishFirst("Light 1"), "figure.walk"),
         (.addFirst(.camera), "plus.circle.fill")
     ])
     func feedbackSymbols(feedback: ScanFeedback, symbol: String) {

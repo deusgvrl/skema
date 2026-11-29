@@ -15,8 +15,9 @@ enum ScanFeedback: Equatable {
     case pointAtFloorFirst
     /// No LiDAR depth under the tap.
     case cannotMeasure
-    /// A light tap inside a light's grown box (A10-106): that light again, not a new one.
-    case alreadyAdded(light: Int)
+    /// A tap inside the box of something already added (27 Nov: the subject, the camera or a light): that thing again,
+    /// not a new one. Its name: "Light 1", "Camera", "Subject".
+    case alreadyAdded(String)
     /// A tap while an item is still being scanned (the hard gate, phase 3): the item's name, "Light 1", "the camera".
     case finishFirst(String)
     /// Finish Scan before the scan can finish: what to add first.
@@ -26,7 +27,7 @@ enum ScanFeedback: Equatable {
         switch self {
         case .pointAtFloorFirst: "Point at the floor first"
         case .cannotMeasure: "Can’t measure that spot"
-        case .alreadyAdded(let light): "Light \(light) already added"
+        case .alreadyAdded(let name): "\(name) already added"
         case .finishFirst(let name): "Finish \(name) first"
         case .addFirst(.subject): "Add the subject first"
         case .addFirst(.camera): "Add the camera first"

@@ -172,18 +172,11 @@ final class ScanViewModel {
         updateFloor(from: frame)
         guard let picture = ScanOverlay.picturePoint(fromScreen: point, camera: frame.camera, screenSize: screenSize)
         else { return }
-        // A tap on an item's tag spot (in a light or camera mode) removes it.
-        if kind == .light || kind == .camera, let hit = item(atScreen: point, screenSize: screenSize) {
-            remove(hit)
-            advance()
-            return
-        }
         guard hasFloor else {
             feedback = .pointAtFloorFirst
             return
         }
-        // The hard gate (phase 3): while an item is being scanned, a tap sets nothing new. Undo, or a tap on the
-        // item's own tag (above), is the way out.
+        // The hard gate (phase 3): while an item is being scanned, a tap sets nothing new. Undo is the way out.
         if let scanning {
             feedback = .finishFirst(scanning.name)
             return
@@ -194,17 +187,17 @@ final class ScanViewModel {
             feedback = .cannotMeasure
             return
         }
+        // A tap on something already added is that thing again, not a new one (A10-106 case 12; 27 Nov: every kind).
+        if let name = added(containing: anchor) {
+            feedback = .alreadyAdded(name)
+            return
+        }
         switch kind {
         case .subject:
             history.append(.subject(previous: subject))
             forgetSubject()
             subject = anchor
         case .light, .camera:
-            // A10-106 case 12: a light tap inside a light's grown box is that light again, not a new one.
-            if kind == .light, let light = light(containing: anchor) {
-                feedback = .alreadyAdded(light: Int(light.name.split(separator: " ").last ?? "") ?? 1)
-                return
-            }
             addItem(kind, anchor: anchor)
         }
         advance()
@@ -224,9 +217,24 @@ final class ScanViewModel {
         if kind == .light || kind == .camera { measurements.setRule(.middle, for: equipment.id) }
     }
 
-    /// The light whose grown box holds `point`, if any.
-    private func light(containing point: SIMD3<Float>) -> ScanItem? {
-        items.first { $0.kind == .light && measurements.bigBox(for: $0.id)?.contains(point) == true }
+    /// The name of the newest added thing whose box holds `point`: the box drawn around it, or a light's measured box.
+    private func added(containing point: SIMD3<Float>) -> String? {
+        let item = items.last { item in
+            Self.isNear(point, itemBounds[item.id])
+                || (item.kind == .light && Self.isNear(point, measurements.bigBox(for: item.id)))
+        }
+        if let item { return item.name }
+        return Self.isNear(point, subjectBounds) ? "Subject" : nil
+    }
+
+    /// How far outside a box a tap still counts as on it (27 Nov): a tapped point comes from one LiDAR frame, which
+    /// jitters by 1–2 cm, and the box of a flat surface (a tabletop, a lid) is only 2 cm thick.
+    static let addedMargin: Float = 0.05
+
+    /// `point` is in `box` grown by `addedMargin` on every side.
+    private static func isNear(_ point: SIMD3<Float>, _ box: WorldBox?) -> Bool {
+        guard let box else { return false }
+        return WorldBox(min: box.min - addedMargin, max: box.max + addedMargin).contains(point)
     }
 
     private func remove(_ id: UUID) {
@@ -267,17 +275,6 @@ final class ScanViewModel {
         }
         refreshResults()
         advance()
-    }
-
-    /// How close (in points) a tap must be to an item's tag spot to count as a tap on it.
-    static let removeRadius: CGFloat = 44
-
-    /// The newest item whose tag spot is within `removeRadius` of the tap.
-    private func item(atScreen point: CGPoint, screenSize: CGSize) -> UUID? {
-        items.last { item in
-            guard let spot = tagPosition(of: item.anchor, in: screenSize) else { return false }
-            return hypot(spot.x - point.x, spot.y - point.y) <= Self.removeRadius
-        }?.id
     }
 
     // MARK: Painting
