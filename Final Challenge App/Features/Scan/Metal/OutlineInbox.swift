@@ -19,20 +19,23 @@ nonisolated final class OutlineInbox: Sendable {
     struct Snapshot: Sendable {
         /// The world box of each item to outline, by item id.
         var outlines: [UUID: WorldBox] = [:]
-        /// The ids in `outlines` whose item is done (drawn green; the others white).
+        /// The ids in `outlines` whose item is done (drawn green).
         var done: Set<UUID> = []
+        /// The ids in `outlines` whose item is usable (drawn yellow; the others white).
+        var usable: Set<UUID> = []
         /// The view size in points (the line thickness is in points).
         var viewSize: CGSize = .zero
     }
 
     private let data = Mutex(Snapshot())
 
-    /// Replaces the outlines and which of them are done, together, so a frame never mixes new boxes with old
+    /// Replaces the outlines and which of them are done or usable, together, so a frame never mixes new boxes with old
     /// colours. Called on the main thread.
-    func setOutlines(_ outlines: [UUID: WorldBox], done: Set<UUID>) {
+    func setOutlines(_ outlines: [UUID: WorldBox], done: Set<UUID>, usable: Set<UUID>) {
         data.withLock {
             $0.outlines = outlines
             $0.done = done
+            $0.usable = usable
         }
     }
 
