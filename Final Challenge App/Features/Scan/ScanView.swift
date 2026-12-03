@@ -130,7 +130,7 @@ struct ScanView: View {
     /// The camera: our own Metal view (A10-121). It draws the picture and the outlines.
     private func cameraView(session: ARSession) -> some View {
         MetalScanView(session: session, outlines: viewModel.outlineBoxes, done: viewModel.doneItemIDs,
-                      onCoachingChange: { coaching in
+                      usable: viewModel.usableItemIDs, onCoachingChange: { coaching in
             withAnimation { isCoaching = coaching }
         })
     }
@@ -167,7 +167,7 @@ struct ScanView: View {
         VStack(spacing: 16) {
             if viewModel.screen == .scanning {
                 ScanStatusChips(step: viewModel.currentStep,
-                                lights: viewModel.doneCount(of: .light))
+                                lights: viewModel.addedCount(of: .light), usable: viewModel.usableChips)
             }
             if showsFinishScan {
                 ScanFinishButton(isEnabled: viewModel.canFinish) {
@@ -249,8 +249,8 @@ struct ScanView: View {
 }
 
 /// What is drawn over the camera for each tap (Sketch T02–T09): a box with a tag above it for the subject and each
-/// camera and light (the floor has no tag since A10-112). A tag shows a ring while its item is being scanned and turns
-/// green once it is done (phase 3); what to do meanwhile is said by the instruction ("Walk around Light 1").
+/// camera and light (the floor has no tag since A10-112). A tag shows a ring while its item is being scanned, turns
+/// yellow once it is usable and green once it is done; what to do meanwhile is said by the instruction.
 private struct ScanTagsView: View {
     let viewModel: ScanViewModel
 
@@ -259,13 +259,13 @@ private struct ScanTagsView: View {
             let size = geometry.size
             ZStack {
                 if let subject = viewModel.subject {
-                    marker(ScanTag(title: "Subject", isDone: viewModel.subjectIsDone,
+                    marker(ScanTag(title: "Subject", state: viewModel.subjectState,
                                    progress: viewModel.subjectProgress),
                            box: viewModel.subjectBox(in: size),
                            anchor: viewModel.tagPosition(of: subject, in: size), size: size)
                 }
                 ForEach(viewModel.items) { item in
-                    marker(ScanTag(title: item.name, isDone: viewModel.isDone(item),
+                    marker(ScanTag(title: item.name, state: viewModel.state(of: item),
                                    progress: viewModel.progress(of: item)),
                            box: viewModel.box(for: item, in: size),
                            anchor: viewModel.tagPosition(of: item.anchor, in: size), size: size)
@@ -292,36 +292,25 @@ private struct ScanTagsView: View {
 }
 
 /// "Light 1" with a checkmark, in black on green, once done; until then a ring that fills as the item is scanned (half
-/// for enough points, half for the walk around it) and the name, on dark glass. What to do is said by the scan's
-/// instruction, not on the tag. The checkmark is a symbol and the ring a shape, so the state never rests on colour.
+/// for enough points, half for the walk around it) and the name, on dark glass, or black on yellow once usable.
+/// What to do is said by the scan's instruction, not on the tag. The checkmark is a symbol and the ring a shape, so the
+/// state never rests on colour.
 struct ScanTag: View {
     let title: String
-    let isDone: Bool
+    let state: ScanItemState
     /// 0…1, for the ring.
     let progress: Double
 
     var body: some View {
         Group {
-            if !isDone {
-                HStack(spacing: 6) {
-                    ZStack {
-                        Circle()
-                            .stroke(.white.opacity(0.3), lineWidth: 2.5)
-                        Circle()
-                            .trim(from: 0, to: progress)
-                            .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 13, height: 13)
-                    .animation(.default, value: progress)
-                    Text(title)
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .glassEffect(.regular.tint(ScanPalette.glassTint), in: .capsule)
-            } else {
+            switch state {
+            case .scanning:
+                ring(.white)
+                    .glassEffect(.regular.tint(ScanPalette.glassTint), in: .capsule)
+            case .usable:
+                ring(ScanPalette.onYellow)
+                    .background(ScanPalette.yellow, in: .capsule)
+            case .done:
                 Label(title, systemImage: "checkmark")
                     .labelStyle(.titleAndIcon)
                     .font(.footnote.weight(.semibold))
@@ -332,5 +321,26 @@ struct ScanTag: View {
             }
         }
         .fixedSize()
+    }
+
+    /// The ring and the name, in `color`.
+    private func ring(_ color: Color) -> some View {
+        HStack(spacing: 6) {
+            ZStack {
+                Circle()
+                    .stroke(color.opacity(0.3), lineWidth: 2.5)
+                Circle()
+                    .trim(from: 0, to: progress)
+                    .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 13, height: 13)
+            .animation(.default, value: progress)
+            Text(title)
+        }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(color)
+        .padding(.horizontal, 12)
+        .frame(height: 26)
     }
 }

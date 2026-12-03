@@ -49,6 +49,14 @@ struct ScanStepTests {
         #expect(ScanChip.allCases.map { $0.state(at: step) } == states)
     }
 
+    @Test("Chips: a passed step is yellow while its item is; the current and later steps are not")
+    func usableChipStates() {
+        let usable: Set<ScanChip> = [.subject, .camera]
+
+        #expect(ScanChip.allCases.map { $0.state(at: .camera, usable: usable) } == [.done, .usable, .now, .todo])
+        #expect(ScanChip.allCases.map { $0.state(at: .finish, usable: [.lights]) } == [.done, .done, .done, .usable])
+    }
+
     @Test("Chip titles: Floor, Subject, Camera, and the lights counted once there are any")
     func chipTitles() {
         #expect(ScanChip.allCases.map { $0.title(lights: 0) } == ["Floor", "Subject", "Camera", "Lights"])

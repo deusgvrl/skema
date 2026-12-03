@@ -109,6 +109,19 @@ struct ScanMetalRendererTests {
         #expect(abs(result.commonGreen - green) <= 12, "Most common green \(result.commonGreen), expected \(green)")
     }
 
+    @Test("A usable item's box is drawn yellow (#FFD60A)")
+    func usableOutlineIsYellow() throws {
+        let result = try renderOutline(sceneDepth: 3.0, isDone: false, isUsable: true)
+
+        // Over black at OutlineLayout.opacity: about 178 in red, 150 in green and 7 in blue (white would give 178).
+        let red = Int((OutlineLayout.opacity * 255).rounded())
+        let green = Int((0.839 * OutlineLayout.opacity * 255).rounded())
+        #expect(abs(result.commonRed - red) <= 12, "Most common red \(result.commonRed), expected \(red)")
+        #expect(abs(result.commonGreen - green) <= 12, "Most common green \(result.commonGreen), expected \(green)")
+        let blues = stride(from: 0, to: result.pixels.count, by: 4).map { result.pixels[$0] }
+        #expect(try #require(blues.max()) < 60)
+    }
+
     @Test("O6: a box off the screen is not drawn and loses its GPU buffers")
     func anOffScreenBoxIsNotDrawnAndLosesItsBuffers() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
@@ -178,14 +191,15 @@ struct ScanMetalRendererTests {
 
     /// The render described at `linePixelCount`, with its line pixel count and its green values.
     /// `onRenderThread`: the encode call runs on a `RenderThread` (the test waits for it). `isDone`: the box's item is
-    /// done, so it is drawn green; else white.
+    /// done, so it is drawn green; `isUsable`: yellow; else white.
     private func renderOutline(sceneDepth: Float, onRenderThread: Bool = false,
-                               isDone: Bool = true) throws -> OutlineRender {
+                               isDone: Bool = true, isUsable: Bool = false) throws -> OutlineRender {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let renderer = try #require(ScanMetalRenderer(device: device, session: ARSession()))
         let id = UUID()
         renderer.outlines = [id: WorldBox(min: SIMD3(-0.2, -0.2, -2.2), max: SIMD3(0.2, 0.2, -1.8))]
         renderer.doneOutlines = isDone ? [id] : []
+        renderer.usableOutlines = isUsable ? [id] : []
         let queue = try #require(device.makeCommandQueue())
         let width = 64, height = 128
         let depthBytes = withUnsafeBytes(of: sceneDepth) { Array($0) }

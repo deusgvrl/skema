@@ -32,14 +32,24 @@ struct ScanInstructionTests {
 
     // MARK: The item being scanned
 
-    @Test("After a tap, the item being scanned asks to walk around it until it is done")
+    @Test("After a tap, the item being scanned asks to be kept in view until it is yellow")
     func scanning() {
         let shown = instruction(step: .light, scanning: ScanScanning(name: "Light 1", isTooFar: false))
 
-        #expect(shown == ScanInstruction(main: "Walk around Light 1",
-                                         detail: "Keep it in view until its tag turns green", style: .step))
+        #expect(shown == ScanInstruction(main: "Keep Light 1 in view",
+                                         detail: "Wait for its tag to turn yellow", style: .step))
         #expect(instruction(scanning: ScanScanning(name: "the camera", isTooFar: false)).main
-            == "Walk around the camera")
+            == "Keep the camera in view")
+    }
+
+    @Test("While the newest item is yellow, the step stays and the small line offers the walk", arguments: [
+        (ScanStep.camera, "the subject", "Tap the camera"),
+        (.light, "the camera", "Tap a light"),
+        (.finish, "Light 1", "Tap the next light or Finish Scan")
+    ])
+    func improving(step: ScanStep, name: String, main: String) {
+        #expect(instruction(step: step, scanning: ScanScanning(name: name, isTooFar: false, isUsable: true))
+            == ScanInstruction(main: main, detail: "Or walk around \(name) for better accuracy", style: .step))
     }
 
     @Test("While the item is only seen beyond 5 m, it asks to walk closer")
@@ -54,7 +64,7 @@ struct ScanInstructionTests {
 
     @Test("An item that was just done says so", arguments: [
         (ScanDone.floor, "Floor found"), (.subject, "Subject done"), (.item("Camera"), "Camera done"),
-        (.item("Light 2"), "Light 2 done")
+        (.item("Light 2"), "Light 2 done"), (.added("Subject"), "Subject added"), (.added("Light 2"), "Light 2 added")
     ])
     func done(done: ScanDone, main: String) {
         #expect(instruction(step: .finish, done: done) == ScanInstruction(main: main, detail: nil, style: .done))
@@ -81,8 +91,8 @@ struct ScanInstructionTests {
         (.alreadyAdded("Light 3"), ["Light 3 already added"]),
         (.alreadyAdded("Camera"), ["Camera already added"]),
         (.alreadyAdded("Subject"), ["Subject already added"]),
-        (.finishFirst("Light 1"), ["Finish Light 1 first", "Walk around it until its tag turns green"]),
-        (.finishFirst("the subject"), ["Finish the subject first", "Walk around it until its tag turns green"]),
+        (.finishFirst("Light 1"), ["Measure Light 1 first", "Keep it in view until its tag turns yellow"]),
+        (.finishFirst("the subject"), ["Measure the subject first", "Keep it in view until its tag turns yellow"]),
         (.addFirst(.subject), ["Add the subject first"]),
         (.addFirst(.camera), ["Add the camera first"]),
         (.addFirst(.light), ["Add a light first"])
@@ -114,7 +124,7 @@ struct ScanInstructionTests {
 
     @Test("Each tap message has its icon; steps and done lines have none", arguments: [
         (ScanFeedback.pointAtFloorFirst, "arrow.down.to.line"), (.cannotMeasure, "exclamationmark.triangle.fill"),
-        (.alreadyAdded("Light 2"), "checkmark.circle.fill"), (.finishFirst("Light 1"), "figure.walk"),
+        (.alreadyAdded("Light 2"), "checkmark.circle.fill"), (.finishFirst("Light 1"), "viewfinder"),
         (.addFirst(.camera), "plus.circle.fill")
     ])
     func feedbackSymbols(feedback: ScanFeedback, symbol: String) {
@@ -136,7 +146,7 @@ struct ScanInstructionTests {
         #expect(all.main == "Can’t measure that spot")
         #expect(noFeedback.main == "More light needed")
         #expect(noProblem.main == "Subject done")
-        #expect(instruction(step: .camera, scanning: scanning).main == "Walk around the camera")
+        #expect(instruction(step: .camera, scanning: scanning).main == "Keep the camera in view")
         #expect(instruction(step: .camera).main == "Tap the camera")
     }
 }

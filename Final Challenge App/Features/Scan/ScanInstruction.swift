@@ -28,7 +28,7 @@ enum ScanFeedback: Equatable {
         case .pointAtFloorFirst: "Point at the floor first"
         case .cannotMeasure: "Can’t measure that spot"
         case .alreadyAdded(let name): "\(name) already added"
-        case .finishFirst(let name): "Finish \(name) first"
+        case .finishFirst(let name): "Measure \(name) first"
         case .addFirst(.subject): "Add the subject first"
         case .addFirst(.camera): "Add the camera first"
         case .addFirst(.light): "Add a light first"
@@ -38,7 +38,7 @@ enum ScanFeedback: Equatable {
     var detail: String? {
         switch self {
         case .cannotMeasure: "Tap a spot nearer to you"
-        case .finishFirst: "Walk around it until its tag turns green"
+        case .finishFirst: "Keep it in view until its tag turns yellow"
         case .pointAtFloorFirst, .alreadyAdded, .addFirst: nil
         }
     }
@@ -49,15 +49,18 @@ enum ScanFeedback: Equatable {
         case .pointAtFloorFirst: "arrow.down.to.line"
         case .cannotMeasure: "exclamationmark.triangle.fill"
         case .alreadyAdded: "checkmark.circle.fill"
-        case .finishFirst: "figure.walk"
+        case .finishFirst: "viewfinder"
         case .addFirst: "plus.circle.fill"
         }
     }
 }
 
-/// A short line once something is done: the floor found, or an item scanned (seen from far enough around).
+/// A short line once something is done: the floor found, an item usable (yellow), or an item scanned (green: seen from
+/// far enough around).
 enum ScanDone: Equatable {
     case floor
+    /// The subject, the camera or a light turned yellow, by its name: "Subject", "Camera", "Light 1".
+    case added(String)
     case subject
     /// A camera or a light, by its name: "Camera", "Light 1".
     case item(String)
@@ -65,18 +68,22 @@ enum ScanDone: Equatable {
     var line: String {
         switch self {
         case .floor: "Floor found"
+        case .added(let name): "\(name) added"
         case .subject: "Subject done"
         case .item(let name): "\(name) done"
         }
     }
 }
 
-/// The item tapped but not done yet: the instruction asks to walk around it, or closer while it is out of range.
+/// The item the instruction is about: tapped but not usable yet (keep it in view, or walk closer while it is out of
+/// range), or the newest one while it is only usable (the step's small line offers the walk around it).
 struct ScanScanning: Equatable {
     /// "Light 1", "the camera", "the subject".
     let name: String
     /// Only seen beyond 5 m so far.
     let isTooFar: Bool
+    /// Yellow: the step shows, and walking around the item is an offer.
+    var isUsable = false
 }
 
 /// The one line (and an optional small line) in the middle of the scan screen.
@@ -118,9 +125,13 @@ struct ScanInstruction: Hashable {
             return ScanInstruction(main: "Walk closer to \(scanning.name)", detail: "It’s more than 5 m away",
                                    style: .step)
         }
+        if let scanning, !scanning.isUsable {
+            return ScanInstruction(main: "Keep \(scanning.name) in view",
+                                   detail: "Wait for its tag to turn yellow", style: .step)
+        }
         if let scanning {
-            return ScanInstruction(main: "Walk around \(scanning.name)",
-                                   detail: "Keep it in view until its tag turns green", style: .step)
+            return ScanInstruction(main: step == .finish ? "Tap the next light or Finish Scan" : step.title,
+                                   detail: "Or walk around \(scanning.name) for better accuracy", style: .step)
         }
         return ScanInstruction(main: step.title, detail: step.detail, style: .step)
     }

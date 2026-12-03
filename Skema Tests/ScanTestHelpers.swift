@@ -122,9 +122,9 @@ func measuringFrame(at time: Double, metres: Float?, planes: [ScanPlane] = [], c
 }
 
 /// Scan screen phase 3: after a tap, the photographer walks around what it set, half its distance to the left and to
-/// the right of it (about 53° around it, more than the 45° an item needs to be done), then back to where the tap was
-/// made, so the newest camera (tags, boxes on screen) is the tap's again. Does nothing when the tap set nothing new
-/// (`subjectBefore` and `itemsBefore` are the subject and the item count before the tap).
+/// the right of it (about 53° around it, more than the 45° an item needs to be done; 4 frames at each spot), then back
+/// to where the tap was made, so the newest camera (tags, boxes on screen) is the tap's again. Does nothing when the
+/// tap set nothing new (`subjectBefore` and `itemsBefore` are the subject and the item count before the tap).
 @MainActor
 func walkAroundNewest(_ viewModel: ScanViewModel, subjectBefore: SIMD3<Float>?, itemsBefore: Int,
                       planes: [ScanPlane]) throws {
@@ -139,6 +139,8 @@ func walkAroundNewest(_ viewModel: ScanViewModel, subjectBefore: SIMD3<Float>?, 
     guard let anchor else { return }
     let metres = -anchor.z
     for cameraX in [anchor.x - metres / 2, anchor.x + metres / 2, 0] {
-        viewModel.collect(from: try measuringFrame(at: 0, metres: metres, planes: planes, cameraX: cameraX))
+        for _ in 0..<4 {
+            viewModel.collect(from: try measuringFrame(at: 0, metres: metres, planes: planes, cameraX: cameraX))
+        }
     }
 }

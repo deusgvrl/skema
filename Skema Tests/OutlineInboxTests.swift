@@ -16,22 +16,24 @@ import Testing
 
 @Suite("Outline inbox")
 struct OutlineInboxTests {
-    @Test("R10: the render side reads the newest outlines, which of them are done, and the newest view size")
+    @Test("R10: the render side reads the newest outlines, which of them are done or usable, and the newest view size")
     func readsTheNewestValues() {
         let inbox = OutlineInbox()
         let older = [UUID(): WorldBox(min: SIMD3(0, 0, 0), max: SIMD3(1, 1, 1))]
         let newer = [UUID(): WorldBox(min: SIMD3(2, 2, 2), max: SIMD3(3, 3, 3))]
 
         let done: Set<UUID> = [newer.keys.first!]
+        let usable: Set<UUID> = [UUID()]
 
-        inbox.setOutlines(older, done: [])
+        inbox.setOutlines(older, done: [], usable: [])
         inbox.setViewSize(CGSize(width: 390, height: 844))
-        inbox.setOutlines(newer, done: done)
+        inbox.setOutlines(newer, done: done, usable: usable)
         inbox.setViewSize(CGSize(width: 844, height: 390))
         let seen = inbox.snapshot()
 
         #expect(seen.outlines == newer)
         #expect(seen.done == done)
+        #expect(seen.usable == usable)
         #expect(seen.viewSize == CGSize(width: 844, height: 390))
     }
 
@@ -40,7 +42,7 @@ struct OutlineInboxTests {
         let seen = OutlineInbox().snapshot()
 
         #expect(seen.outlines.isEmpty)
-        #expect(seen.done.isEmpty)
+        #expect(seen.done.isEmpty && seen.usable.isEmpty)
         #expect(seen.viewSize == .zero)
     }
 }
