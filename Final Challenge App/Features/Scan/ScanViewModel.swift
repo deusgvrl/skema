@@ -185,6 +185,9 @@ final class ScanViewModel {
             feedback = .finishFirst(scanning.name)
             return
         }
+        // Booth demo: only the subject, the camera and the lights can be tapped; a tap anywhere else does nothing.
+        let tapped = DemoDepth.role(atPicture: SIMD2(Float(picture.x), Float(picture.y)), camera: frame.camera)
+        guard let tapped, tapped != .set else { return }
         guard let depth = frame.depth,
               let anchor = DepthSampler.nearestPoint(toNormalized: SIMD2(Float(picture.x), Float(picture.y)),
                                                      depth: depth, camera: frame.camera) else {
