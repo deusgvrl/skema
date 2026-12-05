@@ -127,12 +127,11 @@ struct ScanView: View {
         }
     }
 
-    /// The camera: our own Metal view (A10-121). It draws the picture and the outlines.
+    /// Booth demo: the virtual studio instead of the camera picture, with the same outlines. Apple's coaching screen
+    /// lived on the Metal view, so the demo has none.
     private func cameraView(session: ARSession) -> some View {
-        MetalScanView(session: session, outlines: viewModel.outlineBoxes, done: viewModel.doneItemIDs,
-                      usable: viewModel.usableItemIDs, onCoachingChange: { coaching in
-            withAnimation { isCoaching = coaching }
-        })
+        DemoStudioView(session: session, outlines: viewModel.outlineBoxes,
+                       done: viewModel.doneItemIDs, usable: viewModel.usableItemIDs)
     }
 
     private var usesCameraAppearance: Bool {
