@@ -60,6 +60,9 @@ final class ScanViewModel {
     private(set) var itemBounds: [UUID: WorldBox] = [:]
     /// The subject's collected points, as a world box.
     private(set) var subjectBounds: WorldBox?
+    /// Booth demo: how many seconds each tapped item, and the subject (`subjectID`), has been in view. It only grows
+    /// while the item is in view, so it pauses while the phone looks away (`ScanViewModel+Progress.swift`).
+    private(set) var inViewSeconds: [UUID: Double] = [:]
 
     @ObservationIgnored let makeScan: () -> ScanSession
     @ObservationIgnored private let cameraPermission: any CameraPermission
@@ -84,6 +87,8 @@ final class ScanViewModel {
     /// Every tap that set something, newest last, for Undo.
     private var history: [TapRecord] = []
     @ObservationIgnored private var lastCollect: Double?
+    /// The time of the last frame `collect` sampled, for `inViewSeconds`.
+    @ObservationIgnored private var lastSampleTime: Double?
     @ObservationIgnored private var guidanceHold = GuidanceHold()
 
     /// Five frames a second are plenty for items that do not move.
@@ -251,6 +256,7 @@ final class ScanViewModel {
         measurements.remove(id)
         itemBounds[id] = nil
         viewSpreads[id] = nil
+        inViewSeconds[id] = nil
         lastStates[id] = nil
     }
 
@@ -259,6 +265,7 @@ final class ScanViewModel {
         measurements.remove(subjectID)
         subjectBounds = nil
         viewSpreads[subjectID] = nil
+        inViewSeconds[subjectID] = nil
         lastStates[subjectID] = nil
     }
 
@@ -325,9 +332,17 @@ final class ScanViewModel {
             see(item.id, at: item.anchor, pointCount: count, camera: frame.camera)
             itemBounds[item.id] = measurements.outline(for: item.id)
         }
+        addInViewTime(to: sampled, at: frame.timestamp)
         refreshResults()
         updateStates()
         return sampled
+    }
+
+    /// Booth demo: the time since the last sampled frame (at most `maxInViewGap`) goes to everything in view now.
+    private func addInViewTime(to ids: Set<UUID>, at timestamp: Double) {
+        let gap = min(max(timestamp - (lastSampleTime ?? timestamp), 0), Self.maxInViewGap)
+        lastSampleTime = timestamp
+        for id in ids { inViewSeconds[id, default: 0] += gap }
     }
 
     /// A frame that gave the item enough points counts as a view of it from where the phone is.

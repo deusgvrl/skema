@@ -23,17 +23,24 @@ enum ScanItemState {
 
 extension ScanViewModel {
     func state(of item: ScanItem) -> ScanItemState {
-        Self.state(isSaved: isSaved(item), spread: viewSpreads[item.id])
+        Self.state(isSaved: isSaved(item), seconds: inViewSeconds[item.id] ?? 0)
     }
 
     var subjectState: ScanItemState {
-        Self.state(isSaved: subjectIsSaved, spread: viewSpreads[subjectID])
+        Self.state(isSaved: subjectIsSaved, seconds: inViewSeconds[subjectID] ?? 0)
     }
 
-    private static func state(isSaved: Bool, spread: ViewSpread?) -> ScanItemState {
-        guard isSaved, let spread else { return .scanning }
-        if spread.isEnough { return .done }
-        return spread.hasEnoughViews ? .usable : .scanning
+    /// Booth demo: yellow after 3 s in view, green after 3 s more. No walk around it; the time pauses while the item
+    /// is out of view (`inViewSeconds`).
+    static let demoUsableSeconds = 3.0
+    static let demoDoneSeconds = 6.0
+    /// The most one gap between sampled frames adds, so a stall can't jump an item ahead.
+    static let maxInViewGap = 0.5
+
+    private static func state(isSaved: Bool, seconds: Double) -> ScanItemState {
+        guard isSaved else { return .scanning }
+        if seconds >= demoDoneSeconds { return .done }
+        return seconds >= demoUsableSeconds ? .usable : .scanning
     }
 
     func isDone(_ item: ScanItem) -> Bool { state(of: item) == .done }
@@ -93,18 +100,17 @@ extension ScanViewModel {
 
     /// The tag's ring: half for enough points, half for the walk around it; full only once done.
     func progress(of item: ScanItem) -> Double {
-        Self.progress(points: item.result?.pointCount ?? 0, spread: viewSpreads[item.id], isDone: isDone(item))
+        Self.progress(seconds: inViewSeconds[item.id] ?? 0, isDone: isDone(item))
     }
 
     var subjectProgress: Double {
-        Self.progress(points: subjectResult?.pointCount ?? 0, spread: viewSpreads[subjectID], isDone: subjectIsDone)
+        Self.progress(seconds: inViewSeconds[subjectID] ?? 0, isDone: subjectIsDone)
     }
 
-    private static func progress(points: Int, spread: ViewSpread?, isDone: Bool) -> Double {
+    /// Booth demo: the ring fills with the time in view, so it pauses with it.
+    private static func progress(seconds: Double, isDone: Bool) -> Double {
         if isDone { return 1 }
-        let pointsPart = min(Double(points) / Double(Geometry.minPointCount), 1)
-        let walkPart = min(Double(spread?.degrees ?? 0) / Double(ViewSpread.doneDegrees), 1)
-        // Never full before it is done (for example walked around but not measured against the subject yet).
-        return min(0.5 * pointsPart + 0.5 * walkPart, 0.95)
+        // Never full before it is done (for example in view long enough but not measured against the subject yet).
+        return min(seconds / demoDoneSeconds, 0.95)
     }
 }
