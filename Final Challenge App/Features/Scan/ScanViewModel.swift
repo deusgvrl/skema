@@ -94,7 +94,7 @@ final class ScanViewModel {
         camera: any CameraPermission = SystemCameraPermission(),
         storageController: StorageController? = nil
     ) {
-        self.makeScan = makeScan ?? { ScanSession() }
+        self.makeScan = makeScan ?? { ScanSession(demoDepth: { DemoDepth.replacingDepth(of: $0) }) } // Booth demo
         self.cameraPermission = camera
         self.storageController = storageController ?? StorageController.shared
     }

@@ -13,6 +13,11 @@ nonisolated final class ScanSession: NSObject, ARSessionDelegate, @unchecked Sen
     private let frameBroadcast = Broadcast<ScanFrame>(bufferSize: 1)
     private let stateBroadcast = Broadcast<ScanSessionState>(bufferSize: 8)
     private let store: Mutex<Store>
+    /// Booth demo (branch `demo/booth`): replaces each frame's LiDAR depth with the virtual studio's (`DemoDepth`).
+    /// It runs on its own queue so ARKit never waits for it; a frame that comes while it is busy is skipped.
+    private let demoDepth: (@Sendable (ScanFrame) -> ScanFrame)?
+    private let demoQueue = DispatchQueue(label: "ScanSession.demoDepth", qos: .userInitiated)
+    private let demoBusy = Mutex(false)
 
     private struct Store {
         var state = ScanSessionState.idle
@@ -25,10 +30,12 @@ nonisolated final class ScanSession: NSObject, ARSessionDelegate, @unchecked Sen
     init(
         session: any ARSessionControlling = ARSession(),
         frameInterval: TimeInterval = 1.0 / 15.0,
-        supportsLiDAR: @escaping @Sendable () -> Bool = { ScanSession.deviceSupportsLiDAR() }
+        supportsLiDAR: @escaping @Sendable () -> Bool = { ScanSession.deviceSupportsLiDAR() },
+        demoDepth: (@Sendable (ScanFrame) -> ScanFrame)? = nil
     ) {
         self.session = session
         self.supportsLiDAR = supportsLiDAR
+        self.demoDepth = demoDepth
         self.store = Mutex(Store(throttle: FrameThrottle(minimumInterval: frameInterval)))
         super.init()
         session.delegateQueue = delegateQueue
@@ -43,14 +50,16 @@ nonisolated final class ScanSession: NSObject, ARSessionDelegate, @unchecked Sen
     /// view hides outlines with the LiDAR depth, not with a mesh.
     static func makeConfiguration(detectsPlanes: Bool = true) -> ARWorldTrackingConfiguration {
         let configuration = ARWorldTrackingConfiguration()
-        configuration.frameSemantics = [.sceneDepth]
+        // Booth demo: an iPhone without LiDAR runs too; the scan measures the studio's fake depth (`DemoDepth`).
+        configuration.frameSemantics = deviceSupportsLiDAR() ? [.sceneDepth] : []
         configuration.planeDetection = detectsPlanes ? [.horizontal] : []
         return configuration
     }
 
-    /// False on iPhones without LiDAR. A10-67 shows its message when this is false.
+    /// False on iPhones without LiDAR. A10-67 shows its message when this is false. Booth demo: always true with
+    /// `demoDepth`, which needs no LiDAR.
     var isLiDARSupported: Bool {
-        supportsLiDAR()
+        demoDepth != nil || supportsLiDAR()
     }
 
     var state: ScanSessionState {
@@ -166,7 +175,22 @@ nonisolated final class ScanSession: NSObject, ARSessionDelegate, @unchecked Sen
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard acceptsFrame(at: frame.timestamp) else { return }
-        deliver(ScanFrame(frame, planes: planes))
+        let scanFrame = ScanFrame(frame, planes: planes)
+        guard let demoDepth else {
+            deliver(scanFrame)
+            return
+        }
+        let isFree = demoBusy.withLock { busy -> Bool in
+            guard !busy else { return false }
+            busy = true
+            return true
+        }
+        guard isFree else { return }
+        demoQueue.async { [weak self] in
+            guard let self else { return }
+            deliver(demoDepth(scanFrame))
+            demoBusy.withLock { $0 = false }
+        }
     }
 
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
