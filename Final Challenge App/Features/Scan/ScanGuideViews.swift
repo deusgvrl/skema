@@ -15,6 +15,10 @@ enum ScanPalette {
     static let green = Color(red: 0x30 / 255, green: 0xD1 / 255, blue: 0x58 / 255)
     /// Text on the green tags: black, because white on this green is under 2:1.
     static let onGreen = Color.black
+    /// The tags, boxes and chips of a usable item (#FFD60A, the system yellow in dark mode).
+    static let yellow = Color(red: 0xFF / 255, green: 0xD6 / 255, blue: 0x0A / 255)
+    /// Text on the yellow tags.
+    static let onYellow = Color.black
     /// Darkens the glass so white text stays readable over a bright set.
     static let glassTint = Color.black.opacity(0.35)
 }
@@ -26,16 +30,19 @@ enum ScanChip: Int, CaseIterable {
     case camera
     case lights
 
-    /// Done (green, with a checkmark), now (white) or still to do (glass): never colour alone (Apple HIG, Color).
+    /// Done (green, with a checkmark), usable (yellow, with a half circle), now (white) or still to do (glass): never
+    /// colour alone (Apple HIG, Color).
     enum State: Equatable {
         case done
+        case usable
         case now
         case todo
     }
 
-    /// The chips before the current step are done, the current step's is now, the rest are still to do.
-    func state(at step: ScanStep) -> State {
-        if rawValue < step.rawValue { return .done }
+    /// The chips before the current step are done (or usable, when in `usable`), the current step's is now, the rest
+    /// are still to do.
+    func state(at step: ScanStep, usable: Set<ScanChip> = []) -> State {
+        if rawValue < step.rawValue { return usable.contains(self) ? .usable : .done }
         return rawValue == step.rawValue ? .now : .todo
     }
 
@@ -50,11 +57,13 @@ enum ScanChip: Int, CaseIterable {
     }
 }
 
-/// Floor · Subject · Camera · Lights: the whole chip turns green with a checkmark once its step is done, and the
-/// current step's chip is white, so the photographer sees at a glance where the scan is.
+/// Floor · Subject · Camera · Lights: the whole chip turns green with a checkmark once its step is done (yellow with a
+/// half circle while its item is only usable), and the current step's chip is white, so the photographer sees at a
+/// glance where the scan is.
 struct ScanStatusChips: View {
     let step: ScanStep
     let lights: Int
+    var usable: Set<ScanChip> = []
 
     var body: some View {
         HStack(spacing: 8) {
@@ -63,11 +72,11 @@ struct ScanStatusChips: View {
     }
 
     private func chip(_ chip: ScanChip) -> some View {
-        let state = chip.state(at: step)
+        let state = chip.state(at: step, usable: usable)
         let title = chip.title(lights: lights)
         return HStack(spacing: 4) {
-            if state == .done {
-                Image(systemName: "checkmark")
+            if state == .done || state == .usable {
+                Image(systemName: state == .done ? "checkmark" : "circle.lefthalf.filled")
                     .font(.caption2.weight(.bold))
             }
             Text(title)
@@ -80,6 +89,7 @@ struct ScanStatusChips: View {
         .background {
             switch state {
             case .done: Capsule().fill(ScanPalette.green)
+            case .usable: Capsule().fill(ScanPalette.yellow)
             case .now: Capsule().fill(.white)
             case .todo: EmptyView()
             }
@@ -87,8 +97,17 @@ struct ScanStatusChips: View {
         .glassEffect(state == .todo ? .regular.tint(ScanPalette.glassTint) : .identity, in: .capsule)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(state == .done ? "Done" : state == .now ? "Now" : "Not yet")
+        .accessibilityValue(spoken(state))
         .animation(.default, value: state)
+    }
+
+    private func spoken(_ state: ScanChip.State) -> String {
+        switch state {
+        case .done: "Done"
+        case .usable: "Added"
+        case .now: "Now"
+        case .todo: "Not yet"
+        }
     }
 }
 
@@ -139,6 +158,7 @@ private struct TrailingIconLabelStyle: LabelStyle {
     VStack(spacing: 16) {
         ScanStatusChips(step: .camera, lights: 0)
         ScanStatusChips(step: .finish, lights: 2)
+        ScanStatusChips(step: .finish, lights: 2, usable: [.camera, .lights])
         ScanFinishButton(isEnabled: true) {}
         ScanFinishButton(isEnabled: false) {}
     }

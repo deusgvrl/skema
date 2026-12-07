@@ -49,12 +49,14 @@ final class ScanViewModel {
     private(set) var camera: CameraModel?
     /// The tip shown while scanning ("Move slower", "More light"…), nil when the scan goes well (A10-69).
     private(set) var guidance: ScanGuidance?
-    /// What was just done (the floor found, or an item scanned), for the short "done" line. The view clears it.
+    /// What was just done (the floor found, an item usable or done), for the short line. The view clears it.
     private(set) var justDone: ScanDone?
-    /// How far around each tapped item, and the subject (`subjectID`), the phone has seen it (phase 3: an item is done
-    /// once seen from two spots 45° apart). `ScanViewModel+Progress.swift` reads it.
+    /// How far around each tapped item, and the subject (`subjectID`), the phone has seen it (phase 3: an item is
+    /// done once seen from two spots 45° apart; 3 Dec: usable once seen in 5 frames). `ScanViewModel+Progress.swift`
+    /// reads it.
     private(set) var viewSpreads: [UUID: ViewSpread] = [:]
-    /// Each item's collected points, as a world box, for its outline (white while scanned, green when done).
+    /// Each item's collected points, as a world box, for its outline (white while scanned, yellow when usable,
+    /// green when done).
     private(set) var itemBounds: [UUID: WorldBox] = [:]
     /// The subject's collected points, as a world box.
     private(set) var subjectBounds: WorldBox?
@@ -75,8 +77,8 @@ final class ScanViewModel {
     private var planeFloorY: Float?
     /// The time of the first frame without a floor, for the "Floor not found yet" tip.
     @ObservationIgnored private var floorSearchStart: Double?
-    /// What was done at the last frame (item ids and `subjectID`), to say "… done" once when something turns done.
-    @ObservationIgnored private var doneIDs: Set<UUID> = []
+    /// The states at the last frame (item ids and `subjectID`), to say "… added" and "… done" once each.
+    @ObservationIgnored private var lastStates: [UUID: ScanItemState] = [:]
     /// The time of the frame that found the floor first. The plane search stops 1 s after it (A10-121).
     @ObservationIgnored private(set) var floorFoundAt: Double?
     /// Every tap that set something, newest last, for Undo.
@@ -108,10 +110,11 @@ final class ScanViewModel {
     /// Undo is on once a tap set something.
     var canUndo: Bool { !history.isEmpty }
 
-    /// The first thing still missing, counting only what is done (phase 3): floor, subject, camera, light, then Finish.
+    /// The first thing still missing, counting only what is usable or done (3 Dec): floor, subject, camera,
+    /// light, then Finish.
     var currentStep: ScanStep {
-        ScanStep.current(hasFloor: hasFloor, hasSubject: subjectIsDone, cameras: doneCount(of: .camera),
-                         lights: doneCount(of: .light))
+        ScanStep.current(hasFloor: hasFloor, hasSubject: subjectState != .scanning,
+                         cameras: addedCount(of: .camera), lights: addedCount(of: .light))
     }
 
     func clearDone() {
@@ -149,11 +152,12 @@ final class ScanViewModel {
     /// ✕ asks to leave the scan first only while scanning; the message screens leave straight away.
     var asksBeforeLeaving: Bool { screen == .scanning }
 
-    /// Finish Scan: a subject, one camera and one light, all done, and nothing still being scanned
+    /// Finish Scan: a subject, one camera and one light, all usable or done, and nothing still being scanned
     /// (`ScanOverlay.canFinish`).
     var canFinish: Bool {
-        scanning == nil && ScanOverlay.canFinish(hasSubject: subjectIsDone, acceptedCameras: doneCount(of: .camera),
-                                                 acceptedLights: doneCount(of: .light))
+        scanning == nil && ScanOverlay.canFinish(hasSubject: subjectState != .scanning,
+                                                 acceptedCameras: addedCount(of: .camera),
+                                                 acceptedLights: addedCount(of: .light))
     }
 
     // MARK: Taps
@@ -244,7 +248,7 @@ final class ScanViewModel {
         measurements.remove(id)
         itemBounds[id] = nil
         viewSpreads[id] = nil
-        doneIDs.remove(id)
+        lastStates[id] = nil
     }
 
     /// The subject's points, box and spread, before a new subject or after Undo.
@@ -252,7 +256,7 @@ final class ScanViewModel {
         measurements.remove(subjectID)
         subjectBounds = nil
         viewSpreads[subjectID] = nil
-        doneIDs.remove(subjectID)
+        lastStates[subjectID] = nil
     }
 
     /// Undo: takes back the newest tap that set something (subject, camera or light), and the next tap sets what is
@@ -319,7 +323,7 @@ final class ScanViewModel {
             itemBounds[item.id] = measurements.outline(for: item.id)
         }
         refreshResults()
-        updateDone()
+        updateStates()
         return sampled
     }
 
@@ -330,16 +334,17 @@ final class ScanViewModel {
         viewSpreads[id, default: ViewSpread()].add(from: SIMD3(position.x, position.y, position.z), around: anchor)
     }
 
-    /// Says "… done" once when the subject or an item turns done, and moves the next tap on to what is still missing.
-    private func updateDone() {
-        let done = doneItemIDs
-        let newlyDone = done.subtracting(doneIDs)
-        doneIDs = done
-        guard !newlyDone.isEmpty else { return }
-        if newlyDone.contains(subjectID) {
-            justDone = .subject
-        } else if let item = items.last(where: { newlyDone.contains($0.id) }) {
-            justDone = .item(item.name)
+    /// Says "… added" once when the subject or an item turns usable and "… done" once when it turns done (the newest
+    /// one's line when two change in one frame), and moves the next tap on to what is still missing.
+    private func updateStates() {
+        let states = itemStates
+        let changed = states.filter { $0.value != .scanning && $0.value != lastStates[$0.key] }
+        lastStates = states
+        guard !changed.isEmpty else { return }
+        if let item = items.last(where: { changed[$0.id] != nil }) {
+            justDone = changed[item.id] == .done ? .item(item.name) : .added(item.name)
+        } else {
+            justDone = changed[subjectID] == .done ? .subject : .added("Subject")
         }
         advance()
     }
@@ -363,7 +368,7 @@ extension ScanViewModel {
     var instruction: ScanInstruction {
         ScanInstruction.current(step: currentStep, done: justDone,
                                 problem: guidance ?? (isFloorMissing ? .floorNotFound : nil), feedback: feedback,
-                                scanning: scanning)
+                                scanning: scanning ?? improving)
     }
 
     /// The view's timer: what a tap did has been shown long enough.

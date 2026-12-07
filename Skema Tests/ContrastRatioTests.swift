@@ -99,6 +99,11 @@ struct ContrastRatioTests {
         #expect(contrastRatio(.white, ScanPalette.green, style: .dark) < 4.5)
     }
 
+    @Test("Scan tags: black text on the yellow of a usable item clears 4.5:1")
+    func usableTagContrast() {
+        #expect(contrastRatio(ScanPalette.onYellow, ScanPalette.yellow, style: .dark) >= 4.5)
+    }
+
     @Test("Detected green (tutorial ticks, captured items) clears 3:1 on the sheet and the canvas",
           arguments: [UIUserInterfaceStyle.light, .dark])
     func detectedGreenContrast(style: UIUserInterfaceStyle) {

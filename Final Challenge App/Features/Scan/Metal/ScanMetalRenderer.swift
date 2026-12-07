@@ -19,8 +19,8 @@ import simd
 nonisolated private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Skema", category: "MetalScan")
 
 /// The display link delegate of the Metal scan view. Each frame reads `session.currentFrame` and encodes one render
-/// pass: the camera quad first, then the outlines (white while the item is scanned, green #30D158 once it is done, at
-/// `OutlineLayout.opacity`, blended over the picture).
+/// pass: the camera quad first, then the outlines (white while the item is scanned, yellow #FFD60A once
+/// usable, green #30D158 once done, at `OutlineLayout.opacity`, blended over the picture).
 ///
 /// It is used on the render thread only (A10-121, step 4): the display link calls it there, and its GPU buffers and
 /// texture cache are never touched from another thread. The main thread talks to it through the `OutlineInbox`.
@@ -31,11 +31,15 @@ nonisolated final class ScanMetalRenderer: NSObject, CAMetalDisplayLinkDelegate 
     /// The boxes to outline, by item id. Each frame it takes the inbox's newest ones. On the next draw, the GPU
     /// buffers follow the ones in view (`visibleOutlines`).
     var outlines: [UUID: WorldBox] = [:]
-    /// The ids in `outlines` whose item is done, drawn in `doneColor`; the others in `scanningColor`.
+    /// The ids in `outlines` whose item is done, drawn in `doneColor`.
     var doneOutlines: Set<UUID> = []
+    /// The ids in `outlines` whose item is usable, drawn in `usableColor`; the others in `scanningColor`.
+    var usableOutlines: Set<UUID> = []
 
     /// A done item's outline: the app's captured green (#30D158), the same as `ScanPalette.green`.
     static let doneColor = SIMD4<Float>(0.188, 0.820, 0.345, OutlineLayout.opacity)
+    /// A usable item's outline: yellow (#FFD60A), the same as `ScanPalette.yellow`.
+    static let usableColor = SIMD4<Float>(1, 0.839, 0.039, OutlineLayout.opacity)
     /// The outline of an item still being scanned: white.
     static let scanningColor = SIMD4<Float>(1, 1, 1, OutlineLayout.opacity)
 
@@ -128,6 +132,7 @@ nonisolated final class ScanMetalRenderer: NSObject, CAMetalDisplayLinkDelegate 
         let latest = inbox.snapshot()
         outlines = latest.outlines
         doneOutlines = latest.done
+        usableOutlines = latest.usable
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
@@ -198,7 +203,8 @@ nonisolated final class ScanMetalRenderer: NSObject, CAMetalDisplayLinkDelegate 
         encoder.setFragmentTexture(sceneDepth?.depth ?? placeholderDepth, index: 0)
         encoder.setFragmentTexture(sceneDepth?.confidence ?? placeholderConfidence, index: 1)
         for (id, entry) in outlineBuffers.entries {
-            uniforms.lineColor = doneOutlines.contains(id) ? Self.doneColor : Self.scanningColor
+            uniforms.lineColor = doneOutlines.contains(id) ? Self.doneColor
+                : usableOutlines.contains(id) ? Self.usableColor : Self.scanningColor
             encoder.setFragmentBytes(&uniforms, length: uniformsLength, index: 0)
             encoder.setVertexBuffer(entry.vertexBuffer, offset: 0, index: 0)
             encoder.drawIndexedPrimitives(type: .triangle, indexCount: entry.indexCount, indexType: .uint32,
